@@ -60,5 +60,6 @@ module = [
     "archive_worker.api_v2_thumbnails",
     "archive_worker.api_v2_uploads",
     "archive_worker.admin_twitch",
+    "archive_api.chat_reports",
 ]
 disallow_subclassing_any = false

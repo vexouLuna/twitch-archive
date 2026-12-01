@@ -2,7 +2,7 @@
 
 [← README](../README.md)
 
-This is what the frontend uses. The output is compatible with the old Feathers API. Tests replay 61 responses captured from the old API, and they match field for field (ignoring the added fields below).
+This is what the frontend uses: reads only, but for [chat reports](#chat-reports). The output is compatible with the old Feathers API. Tests replay 61 responses captured from the old API, and they match field for field (ignoring the added fields below).
 
 **Every route here is legacy.** The Feathers routes (`/vods`, `/games`, `/emotes`: camelCase, `{total, limit, skip, data}`, `$limit`/`$sort` queries, `{name, message, code, className}` errors) and `/v1/*` (camelCase, `{error: true, msg}` errors) keep their shapes for the sites that read them, and grow only fields those sites ask for. A new public route follows the workspace's wire conventions, [`.conventions/API.md`](../.conventions/API.md): snake_case, UTC times ending in `Z`, `{items, next_cursor}`, problem details.
 
@@ -48,3 +48,19 @@ Examples: `/vods?$limit=20&$sort[createdAt]=-1`, `/vods?title[$iLike]=%25zelda%2
 **Differences from the old API:** `$select` now works (it used to return a 500), `/v2/badges` now works, and the `chapters[name]` input is escaped and combines with other filters.
 
 Rate limit: 20 requests per 5 s per IP on `/vods`, `/v1/*` (except `/v1/previews/*` and `/v1/site/tags/*`) and `/v2/*`. Responses carry `X-RateLimit-*` headers, and a request over the limit gets a 429.
+
+## Chat reports
+
+**`POST /api/v2/chat-reports`** is the one write: a viewer reports a chat message, with no account. It follows the wire conventions (snake_case, problem details, `X-Request-ID`). CORS allows any origin.
+
+```json
+{"vod_id": "2345678901", "offset_seconds": 1834.2, "source": "replay", "message_id": "6f1c…", "reason": "spam", "note": "same link every minute"}
+```
+
+- `vod_id`: the VOD the viewer is watching. Hidden VODs answer like missing ones (but for one a shown synthetic VOD plays, as for chat).
+- `offset_seconds`: where in that VOD, ≥ 0 and at most the VOD's `duration` + 60 s.
+- `source` and `message_id`: the comment's `source` (`replay` or `bot`) and `id`, as `/v1/vods/:id/comments` gives them. Who sent it and what it said are read from that row, never taken from the request.
+- `reason`: one of `spam`, `harassment`, `hate`, `sexual`, `violence`, `other`.
+- `note`: optional, at most 500 characters (trimmed).
+
+Any other field is a 422. The answer is a bare **204**, also when the same address already reported the same message (the repeat is dropped). Refusals: 422 `invalid` (with `errors`), 422 `offset_out_of_range`, 404 `vod_not_found`, 404 `message_not_found`, 429 `rate_limited` (with `Retry-After`). Each address gets 5 requests per 10 minutes, counted per api process; every request counts, valid or not. The address (from `ARCHIVE_API_TRUSTED_PROXIES`, as for the rate limit) is stored with the report and dropped after 90 days; admins read the reports at [`/api/v2/chat-reports`](admin-api.md#chat-reports).

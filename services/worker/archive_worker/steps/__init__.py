@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 
+from ..api_v2_chat_reports import purge_ips
 from ..context import JobContext
 from . import bot_chat, capture, compile, content_check, custom, previews, thumbnail
 from .media import censor, cleanup, dmca_edit, ensure_source, fetch_vod, finalize, resolve_vod, split
@@ -44,4 +45,5 @@ STEPS: dict[str, Step] = {
     "cleanup": cleanup,
     "upload_source": custom.upload_source,
     "upload_review": custom.upload_review,
+    "chat_report_ip_purge": purge_ips,
 }

@@ -22,16 +22,21 @@ ALTER ROLE archive_worker LOGIN PASSWORD :'worker_password';
 GRANT CONNECT ON DATABASE archive TO archive_api, archive_worker;
 GRANT USAGE ON SCHEMA public TO archive_api, archive_worker;
 
--- archive-api: read only, and only the tables the public API serves.
+-- archive-api: read only, and only the tables the public API serves (but for chat reports, below).
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM archive_api;
 GRANT SELECT ON vods, emotes, logs, bot_logs, streams, vod_segments, site_settings, site_tag_shapes
     TO archive_api;
+-- Its one write: viewers' chat reports (POST /api/v2/chat-reports), insert only.
+GRANT INSERT ON chat_reports TO archive_api;
+GRANT USAGE ON SEQUENCE chat_reports_id_seq TO archive_api;
 
 -- archive-worker: DML on the app tables (no DDL).
 GRANT SELECT, INSERT, UPDATE, DELETE ON vods, emotes, logs, bot_logs, streams, jobs, app_state, job_events,
     vod_splices, vod_splice_logs, vod_splice_bot_logs, vod_segments TO archive_worker;
 -- The audit log is append-only for the worker.
 GRANT SELECT, INSERT ON admin_audit TO archive_worker;
+-- Chat reports: listed to admins, and their reporter addresses purged after 90 days (no INSERT, no DELETE).
+GRANT SELECT, UPDATE ON chat_reports TO archive_worker;
 GRANT SELECT, INSERT, UPDATE, DELETE ON admin_sessions, media_leases, settings, site_settings, site_tag_shapes TO archive_worker;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO archive_worker;
 
