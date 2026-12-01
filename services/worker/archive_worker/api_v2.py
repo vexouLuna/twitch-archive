@@ -13,6 +13,7 @@ changes they make themselves.
     /api/v2/storage ...
     /api/v2/vods ...
     /api/v2/media ...       the VOD preview's server files and their one-tab lease (api_v2_media.py)
+    /api/v2/chat-reports ... viewers' chat reports (api_v2_chat_reports.py)
     /api/v2/docs            OpenAPI for these routes, behind the same auth
 """
 

@@ -18,6 +18,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     DateTime,
+    Double,
     FetchedValue,
     ForeignKey,
     Integer,
@@ -26,7 +27,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, INET, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -349,3 +350,32 @@ class SiteTagShape(Base):
     svg: Mapped[str] = mapped_column(Text, nullable=False)
     hash: Mapped[str] = mapped_column(Text, nullable=False)  # of ``svg``, the shape URL's ?v=
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class ChatReport(Base):
+    """A viewer's report of a chat message (Alembic 0031): written by archive-api's public
+    ``POST /api/v2/chat-reports``, listed to admins by the worker. ``user_*``, ``display_name`` and
+    ``message_text`` are copied from the message's row, not taken from the reporter. ``reporter_ip`` is
+    set to NULL (and ``ip_purged_at`` set) once the report is ``chat_reports.IP_KEEP_DAYS`` old."""
+
+    __tablename__ = "chat_reports"
+    # archive-api may only INSERT: no RETURNING, which would need SELECT.
+    __table_args__ = {"implicit_returning": False}
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    vod_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("vods.id", onupdate="CASCADE", ondelete="CASCADE"), nullable=False
+    )
+    offset_seconds: Mapped[float] = mapped_column(Double, nullable=False)  # where in the VOD it was reported
+    source: Mapped[str] = mapped_column(Text, nullable=False)  # replay (logs) | bot (bot_logs)
+    message_id: Mapped[str] = mapped_column(Text, nullable=False)  # logs.id or bot_logs.id
+    user_key: Mapped[str] = mapped_column(Text, nullable=False)  # what the admin list groups by
+    user_id: Mapped[str | None] = mapped_column(Text)
+    user_login: Mapped[str | None] = mapped_column(Text)
+    display_name: Mapped[str | None] = mapped_column(Text)
+    message_text: Mapped[str] = mapped_column(Text, nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    note: Mapped[str | None] = mapped_column(Text)
+    reporter_ip: Mapped[str | None] = mapped_column(INET)
+    ip_purged_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())

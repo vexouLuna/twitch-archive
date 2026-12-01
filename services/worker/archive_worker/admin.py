@@ -45,6 +45,7 @@ from . import (
     admin_vods,
     admin_youtube,
     api_v2,
+    api_v2_chat_reports,
     api_v2_media,
     api_v2_routes,
     api_v2_songs,
@@ -605,6 +606,7 @@ def create_admin_app(
             api_v2_songs.songs_router(verify_v2, settings),
             api_v2_uploads.uploads_router(ctx, verify_v2),
             api_v2_thumbnails.thumbnails_router(ctx, verify_v2),
+            api_v2_chat_reports.chat_reports_router(verify_v2),
             ctx.v2,  # what the /admin modules added: the site, Twitch and YouTube routes
         ],
     )

@@ -130,6 +130,7 @@ Job kinds and their steps:
 | `thumbnail` | one step | `POST /api/v2/vods/{id}/thumbnails` ([Thumbnails](#thumbnails)) |
 | `previews_fetch` | one step | `/admin/previews` |
 | `previews_backfill` | one step: queues a `previews_fetch` job per VOD | `/admin/previews/backfill` |
+| `chat_report_ip_purge` | one step | its daily schedule (`chat-report-ip-purge`, seeded by the worker), [Chat reports](#chat-reports) |
 | `compile` | compile_sources → compile → split → upload → thumbnail → describe → cleanup | `POST /api/v2/jobs` with `{"kind": "compile", "subject": "vod:<synthetic id>", "payload": {"type": "compiled"}}` (the synthetic page's Compile button) |
 
 When `split` finds nothing to upload (an empty VOD, or every chapter restricted), the job skips to `cleanup` and succeeds.
@@ -190,6 +191,37 @@ curl -s "${H[@]}" -X PUT "$A/admin/site/options" -d '{"cards": [{"id": "k3f9a1",
 - `homeCards`: the same cards in the shape before `cards`, for sites that don't read `cards` yet: `live` is `{"kind": "latest"}`, `vods` is `{"kind": "one", "tag"}` (count 1) or `{"kind": "tag", "tag"}` (count 2), `games` is `{"kind": "games"}`. A `PUT` may still send `homeCards`, in either shape (an old card gets a new id), instead of `cards`; never both. Either way the row keeps `cards`. A row saved before `cards` reads as `cards`, with ids `c0`, `c1`, … by position. `homeCards` goes once every site reads `cards` (vods-core, keeki-vods).
 - `playDefault`: what a synthetic VOD's watch page plays first: `"segments"` (the default; its sources' uploads, as composed) or `"compiled"` (its own uploads from a `compile` job, where it has them). The page offers the other too.
 - A `PUT` takes any of the options; the others keep their value. A refused one changes nothing (`400 {error, msg}`). Audited as `site.options.update` with `{before, after}` on target `site:options`.
+
+## Chat reports
+
+Viewers report chat messages through archive-api ([`POST /api/v2/chat-reports`](public-api.md#chat-reports), no account). Each report keeps the VOD and the time in it where it was made, the message (its `source` and id, and who sent it and its text as the message's row has them, cut to 500 characters), the reason, the viewer's note and the viewer's address. Two routes list them, with the same key or dashboard login as the rest of `/api/v2`:
+
+```bash
+curl -s "${H[@]}" "$A/api/v2/chat-reports/users"                        # reported users, most recently reported first
+curl -s "${H[@]}" "$A/api/v2/chat-reports?user_key=login:someone"       # one user's reports, newest first; without user_key, all
+```
+
+`GET /api/v2/chat-reports/users` → `{items, next_cursor}`, each item:
+
+```json
+{"user_key": "login:someone", "user_id": "42", "user_login": "someone", "display_name": "Someone",
+ "report_count": 4, "reporter_count": 3, "latest_report_id": 118, "latest_report_at": "2026-12-01T18:22:04.120Z"}
+```
+
+`user_key` is what a user's reports are grouped by: `login:<login>` when the login is known (the bot's chat has it; for the Twitch replay, which keeps only the display name, it is the display name lowercased when that is a valid login), else `id:<twitch id>`, else `name:<display name>`. `user_id`, `user_login` and `display_name` are the newest non-null values across the user's reports. `reporter_count` counts the distinct addresses still kept: a report whose address was purged counts in `report_count` only.
+
+`GET /api/v2/chat-reports` → `{items, next_cursor}`, each item:
+
+```json
+{"id": 118, "vod_id": "2345678901", "offset_seconds": 1834.2, "source": "replay", "message_id": "6f1c…",
+ "user_key": "login:someone", "user_id": null, "user_login": "someone", "display_name": "Someone",
+ "message_text": "buy followers at …", "reason": "spam", "note": "same link every minute",
+ "reporter_ip": "203.0.113.9", "ip_purged": false, "created_at": "2026-12-01T18:22:04.120Z"}
+```
+
+Both take `cursor` and `limit` (default 50, at most 500); a cursor they didn't issue is 400 `bad_cursor`. The reasons are `spam`, `harassment`, `hate`, `sexual`, `violence` and `other`.
+
+**Addresses are kept 90 days.** The `chat_report_ip_purge` job sets `reporter_ip` to `null` (and `ip_purged` to `true`) on reports older than that. The worker seeds its schedule, `chat-report-ip-purge`, at startup (daily at 03:17 UTC); a change an admin makes to it through `/api/v2/schedules` (cron, paused) is kept across restarts. Running it again changes nothing.
 
 ## Storage
 
