@@ -216,10 +216,20 @@ curl -s "${H[@]}" "$A/api/v2/chat-reports?user_key=login:someone"       # one us
 {"id": 118, "vod_id": "2345678901", "offset_seconds": 1834.2, "source": "replay", "message_id": "6f1c…",
  "user_key": "login:someone", "user_id": null, "user_login": "someone", "display_name": "Someone",
  "message_text": "buy followers at …", "reason": "spam", "note": "same link every minute",
- "reporter_ip": "203.0.113.9", "ip_purged": false, "created_at": "2026-12-01T18:22:04.120Z"}
+ "reporter_ip": "203.0.113.9", "ip_purged": false, "created_at": "2026-12-01T18:22:04.120Z",
+ "handled_at": null, "handled_by": null}
 ```
 
 Both take `cursor` and `limit` (default 50, at most 500); a cursor they didn't issue is 400 `bad_cursor`. The reasons are `spam`, `harassment`, `hate`, `sexual`, `violence` and `other`.
+
+**Marking reports handled.** A report is `open` until an admin marks it dealt with; then it has `handled_at` and `handled_by` (the admin's login, else `api-key` or `password`), which the list items carry too (`null` while open). Both lists take `state`: `open` (the default), `handled` or `all`; the users list counts only the reports in that state, so a user with none in it isn't listed.
+
+```bash
+curl -s "${H[@]}" -X POST "$A/api/v2/chat-reports/118/handle"                  # the report, now handled
+curl -s "${H[@]}" -X POST "$A/api/v2/chat-reports/users/login:someone/handle"  # {"user_key": "login:someone", "handled_count": 3}
+```
+
+Marking a report that is already handled changes nothing and answers it as it is (who handled it first, and when); one that doesn't exist is 404 `chat_report_not_found`. Marking a user marks the reports of theirs still open (`handled_count`, 0 when there were none); a report that arrives later is open. URL-encode the `user_key` (a `name:` key may hold `/` or spaces). Each change writes an audit row (`chat_report.handle`, target `chat_report:<id>`; `chat_report.handle_user`, target `chat_report_user:<user_key>` with `handled_count`). There is no undo yet.
 
 **Addresses are kept 90 days.** The `chat_report_ip_purge` job sets `reporter_ip` to `null` (and `ip_purged` to `true`) on reports older than that. The worker seeds its schedule, `chat-report-ip-purge`, at startup (daily at 03:17 UTC); a change an admin makes to it through `/api/v2/schedules` (cron, paused) is kept across restarts. Running it again changes nothing.
 

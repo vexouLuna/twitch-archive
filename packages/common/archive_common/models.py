@@ -378,4 +378,7 @@ class ChatReport(Base):
     note: Mapped[str | None] = mapped_column(Text)
     reporter_ip: Mapped[str | None] = mapped_column(INET)
     ip_purged_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    # Alembic 0032: when an admin marked it dealt with, and who (the login, else the caller); NULL = open.
+    handled_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    handled_by: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
