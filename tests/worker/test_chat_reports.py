@@ -11,6 +11,7 @@ import pytest
 import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from archive_common.audit import AUDIT_LOG
 from archive_common.db import get_sessionmaker
 from archive_common.models import BotLog, ChatReport, Log, Vod
 from archive_worker import jobs
@@ -227,5 +228,89 @@ async def test_migration_up_and_down(db):
         trans = await conn.begin()
         try:
             await conn.run_sync(_check)
+        finally:
+            await trans.rollback()
+
+
+async def _add(user_key: str, n: int) -> list[int]:
+    common = {"vod_id": VOD, "offset_seconds": 1, "source": "replay", "message_id": str(REPLAY_ID)}
+    async with get_sessionmaker()() as s:
+        rows = [ChatReport(**common, user_key=user_key, message_text="x", reason="spam") for _ in range(n)]
+        s.add_all(rows)
+        await s.commit()
+        return [r.id for r in rows]
+
+
+async def test_handling_one_report_keeps_who_and_when(admin):
+    first, _ = await _add("login:someone", 2)
+    r = await admin.post(f"/api/v2/chat-reports/{first}/handle", headers=KEY)
+    assert r.status_code == 200, r.text
+    done = r.json()
+    assert (done["id"], done["handled_by"]) == (first, "api-key") and done["handled_at"].endswith("Z")
+    again = (await admin.post(f"/api/v2/chat-reports/{first}/handle", headers=KEY)).json()
+    assert again["handled_at"] == done["handled_at"]
+    missing = await admin.post("/api/v2/chat-reports/999999999/handle", headers=KEY)
+    assert (missing.status_code, missing.json()["code"]) == (404, "chat_report_not_found")
+
+    async def ids(state: str) -> list[int]:
+        items = (await admin.get(f"/api/v2/chat-reports?user_key=login:someone&state={state}", headers=KEY)).json()
+        return [i["id"] for i in items["items"]]
+
+    assert await ids("open") == [first + 1]
+    assert await ids("handled") == [first]
+    assert await ids("all") == [first + 1, first]
+    async with get_sessionmaker()() as s:
+        actions = (
+            await s.execute(select(AUDIT_LOG.c.action).where(AUDIT_LOG.c.target == f"chat_report:{first}"))
+        ).all()
+        await s.execute(delete(AUDIT_LOG).where(AUDIT_LOG.c.target == f"chat_report:{first}"))
+        await s.commit()
+    assert [a for (a,) in actions] == ["chat_report.handle"]
+
+
+async def test_handling_a_user_marks_their_open_reports(admin):
+    key = "name:a/b"  # a display name may hold a slash
+    await _add(key, 3)
+    path = "/api/v2/chat-reports/users/name:a%2Fb/handle"
+
+    async def counts(state: str) -> int | None:
+        items = (await admin.get(f"/api/v2/chat-reports/users?state={state}", headers=KEY)).json()["items"]
+        return next((u["report_count"] for u in items if u["user_key"] == key), None)
+
+    assert await counts("open") == 3
+    r = await admin.post(path, headers=KEY)
+    assert (r.status_code, r.json()) == (200, {"user_key": key, "handled_count": 3})
+    assert (await admin.post(path, headers=KEY)).json()["handled_count"] == 0
+    assert (await counts("open"), await counts("handled"), await counts("all")) == (None, 3, 3)
+    await _add(key, 1)  # a report arriving afterwards is open
+    assert await counts("open") == 1
+    assert (await admin.get("/api/v2/chat-reports?state=closed", headers=KEY)).status_code == 422
+    async with get_sessionmaker()() as s:
+        await s.execute(delete(AUDIT_LOG).where(AUDIT_LOG.c.target == f"chat_report_user:{key}"))
+        await s.commit()
+
+
+HAS_HANDLED = sa.text(
+    "SELECT count(*) FROM information_schema.columns WHERE table_name = 'chat_reports' AND column_name = 'handled_at'"
+)
+
+
+def _check_0032(conn: sa.Connection) -> None:
+    spec = importlib.util.spec_from_file_location("m0032", PATH.with_name("0032_chat_report_handled.py"))
+    assert spec and spec.loader
+    m0032 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m0032)
+    with Operations.context(MigrationContext.configure(conn)):
+        m0032.downgrade()
+        assert conn.execute(HAS_HANDLED).scalar() == 0
+        m0032.upgrade()
+        assert conn.execute(HAS_HANDLED).scalar() == 1
+
+
+async def test_migration_0032_up_and_down(db):
+    async with db.connect() as conn:
+        trans = await conn.begin()
+        try:
+            await conn.run_sync(_check_0032)
         finally:
             await trans.rollback()
