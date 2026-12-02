@@ -28,8 +28,11 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from vex_platform.api import RequestIdMiddleware, install_error_handlers, problem
+from vex_platform.api.errors import under
 
 from . import schemas
+from .chat_reports import chat_reports_router
 from .comments import Comments
 from .errors import FeathersError, LegacyError, bad_literal, legacy_error
 from .games_played import games_played
@@ -53,6 +56,7 @@ API_VERSION = (
     "1.0.0"  # of the documented contract (shapes only grow), not the release; the image carries no release number
 )
 SERVICES = ("vods", "emotes", "streams")
+API_V2 = "/api/v2"  # new routes, on the workspace's wire conventions (.conventions/API.md)
 
 
 def create_app(settings: ApiSettings | None = None) -> FastAPI:
@@ -88,14 +92,16 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         description=(
             "The public, read-only API behind vods.vexoul.net and the other archive sites. `/vods`, `/emotes` and "
             "`/streams` are Feathers-compatible (`$limit`, `$skip`, `$sort`, `$select`, operator filters such as "
-            "`createdAt[$gte]=...`); everything under `/v1` and `/v2` is newer. Writes are always 405. Errors are "
-            "either Feathers `{name, message, code, className}` or `{error: true, msg}`. The operator API is "
-            "separate and not documented here."
+            "`createdAt[$gte]=...`); everything under `/v1` and `/v2` is newer. Writes are 405, but for "
+            "`POST /api/v2/chat-reports`. Errors are either Feathers `{name, message, code, className}` or "
+            "`{error: true, msg}`, and problem details under `/api/v2`. The operator API is separate and not "
+            "documented here."
         ),
         version=API_VERSION,
         lifespan=lifespan,
     )
     app.add_middleware(GZipMiddleware, minimum_size=GZIP_MIN_SIZE)
+    app.add_middleware(RequestIdMiddleware)
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
     @app.middleware("http")
@@ -114,6 +120,9 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
 
     # ── Error handling ────────────────────────────────────────────────────
 
+    # /api/v2 (problem details) first: the handlers below replace its HTTPException one and defer to it there.
+    install_error_handlers(app, API_V2)
+
     @app.exception_handler(FeathersError)
     async def feathers_error(_: Request, exc: FeathersError):  # type: ignore[no-untyped-def]
         return exc.response()
@@ -124,6 +133,8 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException):  # type: ignore[no-untyped-def]
+        if under(API_V2, request.url.path):
+            return problem(exc.status_code, None, exc.detail if isinstance(exc.detail, str) else None, request=request)
         if exc.status_code == 405:
             return FeathersError(405, f"Method {request.method} is not allowed").response()
         if exc.status_code == 404:
@@ -139,8 +150,10 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         return FeathersError(400, "Invalid query").response()
 
     @app.exception_handler(Exception)
-    async def unhandled(_: Request, exc: Exception):  # type: ignore[no-untyped-def]
+    async def unhandled(request: Request, exc: Exception):  # type: ignore[no-untyped-def]
         log.exception("unhandled error")
+        if under(API_V2, request.url.path):
+            return problem(500, request=request)
         return FeathersError(500, "Internal server error").response()
 
     # ── Health ────────────────────────────────────────────────────────────
@@ -321,6 +334,8 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
             return {"channel": channel, "global": glob}
 
         return (await badges_cache.get_or_render("badges", fetch)).response(request)
+
+    app.include_router(chat_reports_router(engine, proxies))
 
     @app.get("/favicon.ico", include_in_schema=False)
     async def favicon():  # type: ignore[no-untyped-def]

@@ -136,4 +136,6 @@ KINDS: dict[str, list[str]] = {
     "previews_fetch": ["previews_fetch"],
     # Queues a previews_fetch run per VOD with uploads without previews, newest first; they run one at a time.
     "previews_backfill": ["previews_backfill"],
+    # Daily, on the schedule the worker seeds: forget chat reporters' addresses after 90 days (api_v2_chat_reports).
+    "chat_report_ip_purge": ["chat_report_ip_purge"],
 }

@@ -26,6 +26,7 @@ from vex_platform.actor import Actor
 from . import admin_status, jobs, youtube
 from .admin import create_admin_app
 from .admin_auth import DbSessionStore
+from .api_v2_chat_reports import PURGE_SCHEDULE
 from .context import Deps
 from .events import JobEvents
 from .monitor import Monitor
@@ -106,6 +107,8 @@ async def serve(dry_run: bool = False) -> None:
         settings.admin_apart,
     )
     await service.runtime.open()
+    name, kind, cron = PURGE_SCHEDULE
+    await service.runtime.ensure_schedule(name, kind, cron)  # an admin's change to it (cron, paused) is kept
     await service.runtime.start()
     tasks = [
         asyncio.create_task(monitor.run_forever(), name="monitor"),

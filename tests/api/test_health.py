@@ -39,7 +39,10 @@ async def test_openapi_documents_the_public_routes(down: httpx.AsyncClient) -> N
     assert docs.status_code == 200
     assert spec["info"]["title"] == "archive-api"
     assert {"/vods", "/vods/{item_id}", "/v1/vods/{vod_id}/comments", "/v1/status", "/v2/badges"} <= set(spec["paths"])
+    assert spec["paths"]["/api/v2/chat-reports"]["post"]["requestBody"]["content"]["application/json"]["schema"]
     for path, ops in spec["paths"].items():
+        if "get" not in ops:
+            continue  # the one write, POST /api/v2/chat-reports: a bare 204
         assert "schema" in ops["get"]["responses"]["200"].get("content", {}).get("application/json", {}) or path in {
             "/healthz",
             "/readyz",
