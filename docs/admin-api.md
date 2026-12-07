@@ -73,6 +73,7 @@ curl -s "${H[@]}" "$A/api/v2/vods/123/emotes"                      # the saved e
 curl -s "${H[@]}" -X POST "$A/api/v2/vods/123/rearchive" -d '{"type":"vod","part":2}'   # 202 {job_id, message}; also "path"
 curl -s "${H[@]}" -X POST "$A/api/v2/vods/123/youtube/delete" -d '{"videos":["…"]}'     # {deleted, failed, describe_jobs, vod}
 curl -s "${H[@]}" -X POST "$A/api/v2/jobs/42/censor-review" -d '{"decision":"cut"}'     # or "upload"; {job_id, message}
+curl -s "${H[@]}" -X POST "$A/api/v2/jobs/43/gap-review" -d '{"decisions":["fill"]}'   # per hole: fill, skip or keep (docs/live-recordings.md)
 ```
 
 `/api/v2/jobs` covers the job runtime's runs only. Jobs from the old `jobs` table (all finished) are still listed by `/admin/jobs`, with their logs, but nothing runs them any more and actions on them answer 409. Runtime settings, storage and every change to a VOD (its fields, chapters, YouTube and Drive lists, censor ranges, re-archiving, deleting uploads) and answering a censor review are `/api/v2` only: the `/admin` routes for them were removed (ADR 0003, steps 3 and 4). Refusals are problem details: `vod_merged`, `vod_synthetic`, `invalid_<list>`, `not_uploads` (deleting uploads that aren't the VOD's), `not_in_review` (a censor review of a job that isn't waiting for one). `/admin` keeps the dashboard's read of one VOD (`GET /admin/vods/{id}`, which adds the public shape's games and links) and its merge candidates.

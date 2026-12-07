@@ -121,6 +121,14 @@ async def split(ctx: JobContext) -> None:
     parts = planning.select_parts(all_parts, ctx.payload.get("start_part"), ctx.payload.get("end_part"))
     if not parts:
         raise StepError(f"no parts in range (VOD has {len(all_parts)})")
+    skipped = planning.skipped_parts(ctx.payload, all_parts)
+    if skipped:
+        ctx.payload["skipped_parts"] = sorted(skipped)  # upload's gaps cover them (planning.part_gaps)
+        ctx.log.info("gap review: not uploading part(s) %s", ", ".join(map(str, sorted(skipped))))
+        parts = [p for p in parts if p.number not in skipped]
+        if not parts:
+            then = "cleanup" if "cleanup" in KINDS[ctx.kind] else None
+            raise SkipTo("nothing to upload: the gap review skipped every part", then)
     done = {p["number"]: p for p in ctx.payload.get("parts", []) if Path(p["path"]).exists()}
     src = ctx.source_mp4
     out: list[dict[str, Any]] = []

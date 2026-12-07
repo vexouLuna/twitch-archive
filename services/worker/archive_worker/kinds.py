@@ -59,6 +59,8 @@ KINDS: dict[str, list[str]] = {
         "chapters",
         "chat",
         "emotes",
+        "gap_review",  # pauses for a long hole in the recording (steps/gaps.py)
+        "gap_fill",
         "censor_check",
         "censor",
         "split",
