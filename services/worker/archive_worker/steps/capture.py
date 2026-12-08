@@ -8,13 +8,14 @@ import json
 import os
 import time
 from pathlib import Path
+from typing import Any
 
 import httpx
 from archive_common import http
 from archive_common.timeutil import format_hhmmss
 
-from .. import hls, planning
-from ..context import JobContext, StepError
+from .. import ffmpeg, hls, planning
+from ..context import JobContext, StepError, StepRefused
 
 SEGMENT_RETRY_STATUSES = (403, 429, 500, 502, 503, 504)  # Twitch lists segments before they are ready
 
@@ -363,7 +364,107 @@ async def live_record(ctx: JobContext) -> None:
     ctx.payload["fmp4"] = bool(init_name)
     timeline = planning.recording_timeline(_load_times(index_file))
     ctx.payload["timeline"] = timeline  # where the VOD's chapters are in the recording (split, describe)
-    ctx.log.info("live recording finished: %d segments in %d stretch(es) without a gap", len(entries), len(timeline))
+    holes = planning.timeline_holes(timeline)
+    if not holes:
+        ctx.log.info("live recording finished: %d segments, no gaps", len(entries))
+        return
+    rec, _, longest = max(holes, key=lambda h: h[2])
+    log = ctx.log.warning if longest >= planning.GAP_REVIEW_SECONDS else ctx.log.info
+    log(
+        "live recording finished: %d segments, %d gap(s) missing %s in all (longest %s, at %s in the recording)",
+        len(entries),
+        len(holes),
+        format_hhmmss(sum(h[2] for h in holes)),
+        format_hhmmss(longest),
+        format_hhmmss(rec),
+    )
+
+
+def _load_rows(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+async def fill_from_vod(ctx: JobContext, holes: list[tuple[float, float]], vod_start: float) -> float:
+    """Put the VOD's own segments into the live recording's holes (wall-clock (start, end) each): each VOD
+    segment whose middle falls in a hole goes in, so an edge is off by half a segment at most. Rewrites
+    ``segments.jsonl``, ``index.m3u8`` and ``payload.timeline``; the MP4 is the caller's to convert again.
+    Returns the seconds added. A hole that already holds VOD segments (a re-run after a crash) is left as it is."""
+    d = ctx.hls_dir
+    index_file = d / "segments.jsonl"
+    if not index_file.exists():
+        raise StepRefused("the recording's segments are gone (cleaned up), so its gaps can't be filled from the VOD")
+    if ctx.payload.get("init_name"):
+        raise StepRefused(
+            "this recording is fMP4, which the VOD's MPEG-TS segments can't go into: skip the gap or keep it"
+        )
+    url, text = await _resolve_variant(ctx)
+    pl, base = hls.parse_media(text), hls.base_url(url)
+    rows = _load_rows(index_file)
+    added = 0.0
+    for start, end in holes:
+        if any(r["name"].startswith("vod-") and start <= (r.get("pdt") or 0) < end for r in rows):
+            continue  # filled before the job could save that it was
+        picked: list[tuple[hls.Segment, float]] = []
+        offset = 0.0
+        for seg in pl.segments:
+            if start <= vod_start + offset + seg.duration / 2 < end:
+                picked.append((seg, vod_start + offset))
+            offset += seg.duration
+        if not picked:
+            raise StepRefused(f"the VOD has nothing for the gap at {format_hhmmss(start - vod_start)} of it")
+        at = next(
+            (i for i, r in enumerate(rows) if (r.get("pdt") or 0) >= end - planning.TIMELINE_TOLERANCE), len(rows)
+        )
+        items = [(_abs(base, seg.uri), d / f"vod-{hls.local_name(seg.uri)}") for seg, _ in picked]
+        names = await _fetch_vod_segments(ctx, items[:1])  # checked before the rest are fetched
+        if rows:
+            await _check_joinable(d / rows[max(at - 1, 0)]["name"], d / names[0])
+        names += await _fetch_vod_segments(ctx, items[1:]) if len(items) > 1 else []
+        new = [
+            {"name": name, "duration": seg.duration, "disc": i == 0, "pdt": wall}
+            for i, ((seg, wall), name) in enumerate(zip(picked, names, strict=True))
+        ]
+        if at < len(rows):
+            rows[at]["disc"] = True
+        rows[at:at] = new
+        added += sum(seg.duration for seg, _ in picked)
+        ctx.log.info(
+            "filled %s of the recording's gap at %s of the VOD from the VOD",
+            format_hhmmss(sum(seg.duration for seg, _ in picked)),
+            format_hhmmss(start - vod_start),
+        )
+    tmp = index_file.with_name(index_file.name + ".tmp")
+    tmp.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    os.replace(tmp, index_file)
+    entries = [(r["name"], r["duration"], r["disc"]) for r in rows]
+    (d / "index.m3u8").write_text(hls.write_local_playlist(entries), encoding="utf-8")
+    ctx.payload["timeline"] = planning.recording_timeline([(r["duration"], r.get("pdt")) for r in rows])
+    return added
+
+
+async def _check_joinable(live: Path, vod: Path) -> None:
+    """Refuse the fill unless the VOD's segments are encoded as the recording's are (codecs, profile, size, pixel
+    format, frame rate, audio rate and channels): the MP4 is joined from both without re-encoding."""
+    a, b = await ffmpeg.stream_format(live), await ffmpeg.stream_format(vod)
+    if a != b:
+        diff = "; ".join(f"{x} vs {y}" for x, y in zip(a, b, strict=False) if x != y) or f"{len(a)} vs {len(b)} streams"
+        raise StepRefused(
+            f"the VOD copy is not encoded as the live recording is (live vs VOD: {diff}), so it can't fill the gap "
+            "without re-encoding: answer the gap review again with skip or keep"
+        )
+
+
+async def _fetch_vod_segments(ctx: JobContext, items: list[tuple[str, Path]]) -> list[str]:
+    """Download VOD segments, a refused unmuted one as its muted copy; the local names, in order."""
+    concurrency = ctx.settings.segment_concurrency
+    failures = await _download_all(items, concurrency)
+    urls = {dest: url for url, dest in items}
+    copies = {dest: copy for dest, exc in failures if (copy := _muted_copy(urls[dest], dest, exc))}
+    lost = {dest for dest, _ in await _download_all(list(copies.values()), concurrency)} if copies else set()
+    failed = [dest for dest, _ in failures if dest not in copies or copies[dest][1] in lost]
+    if failed:
+        raise StepError(f"{len(failed)} VOD segment(s) failed to download (first: {failed[0].name}); retry the job")
+    return [copies[dest][1].name if dest in copies else dest.name for _, dest in items]
 
 
 async def _still_live(ctx: JobContext, stream_id: str | None = None) -> bool:
