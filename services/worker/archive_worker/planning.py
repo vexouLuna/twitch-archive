@@ -6,6 +6,7 @@ Kept free of I/O so they are easy to unit test.
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Collection
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
@@ -160,6 +161,41 @@ def is_restricted(chapter: dict[str, Any], restricted_games: list[str]) -> bool:
 # stretch recorded without a gap. The VOD's own time is wall-clock time since ``vods.created_at``.
 
 TIMELINE_TOLERANCE = 1.0  # seconds of clock jitter between segments that are not a gap
+GAP_REVIEW_SECONDS = 300  # a hole this long (a server outage, not an ad break) pauses the live job for review
+
+
+def timeline_holes(timeline: list[list[float]]) -> list[tuple[float, float, float]]:
+    """(recording seconds, wall-clock start, seconds missing) of each hole between the timeline's stretches:
+    where the recording jumps ahead in wall-clock time by more than TIMELINE_TOLERANCE."""
+    holes: list[tuple[float, float, float]] = []
+    if not timeline:
+        return holes
+    end = timeline[0][1] + timeline[0][2]
+    for rec, wall, length in timeline[1:]:
+        if wall - end > TIMELINE_TOLERANCE:
+            holes.append((rec, round(end, 3), round(wall - end, 3)))
+        end = max(end, wall + length)
+    return holes
+
+
+def part_at(parts: list[Part], rec: float) -> int | None:
+    """The number of the part that holds recording second ``rec`` (the later one on a boundary, the last one at
+    the end); None for a second no part holds (a restricted chapter, cut from every upload)."""
+    return next(
+        (p.number for p in parts if p.start <= rec < p.end),
+        parts[-1].number if parts and rec == parts[-1].end else None,
+    )
+
+
+def skipped_parts(payload: dict[str, Any], parts: list[Part]) -> set[int]:
+    """The parts of a live job holding a hole its gap review (steps/gaps.py) chose to skip, each found by its
+    wall-clock start in the job's timeline as it is now (after any fill)."""
+    skip = [h["wall"] for h in (payload.get("gap_review") or {}).get("holes") or [] if h.get("decision") == "skip"]
+    out: set[int] = set()
+    for rec, wall, _ in timeline_holes(payload.get("timeline") or []):
+        if any(abs(wall - w) <= TIMELINE_TOLERANCE for w in skip) and (n := part_at(parts, rec)) is not None:
+            out.add(n)
+    return out
 
 
 COMPILE_MAX = (1920, 1080, 60)
@@ -292,9 +328,12 @@ def part_gaps(
     restricted_games: list[str],
     timeline: list[list[float]],
     parts: list[Part],
+    skipped: Collection[int] = (),
 ) -> dict[int, list[list[float]]]:
     """Part number -> its upload's ``gaps`` (recording_gaps), for parts cut from a live recording.
-    ``parts`` are every part of the recording, in order; a part without gaps is left out."""
+    ``parts`` are every part of the recording, in order; a part without gaps is left out. A ``skipped``
+    part (not uploaded: the gap review's "skip") is all a gap of the next uploaded part, at its start (of
+    the one before, at its end, when none follows), since players lay a track's uploads end to end."""
     if not vod_seconds or not timeline or not parts:
         return {}
     cuts = [
@@ -302,8 +341,26 @@ def part_gaps(
         for c in chapters or []
         if is_restricted(c, restricted_games)
     ]
-    gaps = recording_gaps(vod_seconds, vod_start, timeline, cuts, [p.duration for p in parts])
-    return {p.number: g for p, g in zip(parts, gaps, strict=True) if g}
+    gaps = dict(
+        zip(
+            (p.number for p in parts),
+            recording_gaps(vod_seconds, vod_start, timeline, cuts, [p.duration for p in parts]),
+            strict=True,
+        )
+    )
+    carry = 0.0  # VOD seconds of the skipped parts since the last uploaded one
+    last: Part | None = None
+    for p in parts:
+        if p.number in skipped:
+            carry += p.duration + sum(n for _, n in gaps.pop(p.number))
+        elif carry:
+            gaps[p.number].insert(0, [0, num_seconds(carry)])
+            carry = 0.0
+        if p.number not in skipped:
+            last = p
+    if carry and last:
+        gaps[last.number].append([num_seconds(last.duration), num_seconds(carry)])
+    return {n: g for n, g in gaps.items() if g}
 
 
 def plan_parts(

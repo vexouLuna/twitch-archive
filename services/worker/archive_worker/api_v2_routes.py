@@ -19,6 +19,7 @@ one (settings, VODs), right after it otherwise (a storage delete is files, not r
     POST   /api/v2/vods/{vod_id}/rearchive {type, part?, path?}: upload it again, replacing the old uploads
     POST   /api/v2/vods/{vod_id}/youtube/delete {videos}: off YouTube and off its list
     POST   /api/v2/jobs/{job_id}/censor-review {decision}: answer a job the censor check paused
+    POST   /api/v2/jobs/{job_id}/gap-review {decisions}: answer a live job its gap review paused
     POST   /api/v2/synthetic           a synthetic VOD: segments of real ones (see compose, synthetic)
     GET    /api/v2/synthetic/{vod_id}
     PUT    /api/v2/synthetic/{vod_id}  segments, title, tags (supersedes: legacy, see synthetic.py)
@@ -56,7 +57,7 @@ from vex_platform.audit.sqlalchemy import record
 
 from . import compose, jobs, site_tags, songs, synthetic, vod_edits, youtube
 from .admin_shared import AdminContext, AdminError, log
-from .job_rows import ACTIVE, ALL_JOBS
+from .job_rows import ACTIVE, ALL_JOBS, RUNS
 from .runtime_settings import RuntimeSettings
 from .steps import content_check
 from .storage import Storage, StorageError
@@ -970,6 +971,13 @@ class CensorReview(ApiModel):
     decision: Literal["upload", "cut"]
 
 
+class GapReview(ApiModel):
+    """One answer per hole of the job's ``payload.gap_review``, in order: ``fill`` it from the VOD copy, ``skip``
+    the part that holds it (the others are uploaded), or ``keep`` it as a gap of its upload."""
+
+    decisions: list[Literal["fill", "skip", "keep"]]
+
+
 class JobQueued(ApiModel):
     job_id: int
     message: str
@@ -1130,6 +1138,51 @@ def actions_router(ctx: AdminContext, auth: Auth) -> APIRouter:
                 _actor(request),
                 f"job:{job_id}",
                 detail={"decision": body.decision, "vod": str(job.vod_id), "cut": cut},
+                request_id=request_id(request),
+            )
+        )
+        return JobQueued(job_id=job_id, message=message)
+
+    @router.post("/jobs/{job_id}/gap-review")
+    async def gap_review(request: Request, job_id: int, body: GapReview) -> JobQueued:
+        """Answer a live job the ``gap_review`` step paused (``payload.gap_review``, steps/gaps.py), and resume it; or
+        answer again a job ``gap_fill`` failed (the VOD copy could not fill a gap), and retry it."""
+        with _admin_refusals():
+            job = await jobs.get(job_id)
+        holes = ((job.payload or {}).get("gap_review") or {}).get("holes") or []
+        if job.state not in ("paused", "failed") or job.step != "gap_fill" or not holes:
+            raise ApiError(409, "not_in_review", f"Job {job_id} is not paused for a gap review")
+        if len(body.decisions) != len(holes):
+            raise ApiError(
+                422, "wrong_count", f"Job {job_id} has {len(holes)} gap(s) to answer, not {len(body.decisions)}"
+            )
+        payload = dict(job.payload)
+        payload["gap_review"] = {
+            **payload["gap_review"],
+            "holes": [
+                {**h, "decision": None if d == "keep" else d} for h, d in zip(holes, body.decisions, strict=True)
+            ],
+        }
+        async with get_sessionmaker()() as s:
+            # Paused or failed, so no worker holds the run: its payload is safe to write here.
+            done = await s.execute(
+                update(RUNS).where(RUNS.c.id == job_id, RUNS.c.state == job.state).values(payload=payload)
+            )
+            await s.commit()
+        if not done.rowcount:
+            raise ApiError(409, "not_in_review", f"Job {job_id} changed state; reload it")
+        with _admin_refusals():
+            run = await (ctx.service.resume if job.state == "paused" else ctx.service.retry)(
+                job_id, actor=_actor(request)
+            )
+        message = f"Job {job_id} resumed at step {run.step} (gaps: {', '.join(body.decisions)})"
+        ctx.service.note(run, message)
+        await audit.write(
+            AuditEntry(
+                "job.gap_review",
+                _actor(request),
+                f"job:{job_id}",
+                detail={"decisions": body.decisions, "vod": str(job.vod_id)},
                 request_id=request_id(request),
             )
         )

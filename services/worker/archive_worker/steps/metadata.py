@@ -82,6 +82,7 @@ def part_gaps(ctx: JobContext, vod: Vod, parts: list[planning.Part]) -> dict[int
         ctx.settings.restricted_games,
         ctx.payload["timeline"],
         parts,
+        ctx.payload.get("skipped_parts") or (),
     )
 
 

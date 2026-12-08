@@ -98,6 +98,15 @@ async def run_probe(args: list[str]) -> str:
     return await _run([FFPROBE, "-v", "error", *args])
 
 
+STREAM_FORMAT = "codec_type,codec_name,profile,width,height,pix_fmt,r_frame_rate,sample_rate,channels"
+
+
+async def stream_format(path: Path) -> list[dict[str, Any]]:
+    """Each stream's codec parameters: what must match for two files to join without re-encoding."""
+    out = await run_probe(["-show_entries", f"stream={STREAM_FORMAT}", "-of", "json", str(path)])
+    return [dict(s) for s in json.loads(out).get("streams", [])]
+
+
 @_one_at_a_time("audio")
 async def encode_audio(src: Path, out: Path, max_seconds: float) -> Path:
     """The first audio stream of ``src`` as stereo 48 kHz AAC in an MP4 (``.m4a``), at most ``max_seconds``
