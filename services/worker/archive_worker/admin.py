@@ -93,6 +93,7 @@ from .admin_shared import (
 from .admin_signin import (
     CHECK_S,
     ERRORS,
+    REPORT_RETRY_S,
     STATE_COOKIE,
     STATE_TTL_S,
     AuthClient,
@@ -164,6 +165,21 @@ def create_admin_app(
     signin = signin or VexAuth.from_settings(settings)
     twitch_ids = {str(i) for i in settings.admin_twitch_ids}
     pending = PendingStates()
+
+    async def report_admins(to: AuthClient) -> None:
+        """Until vex-auth has heard: the admins are only shown there, and stay set here."""
+        while True:
+            try:
+                return await to.report_admins(twitch_ids)
+            except SignInError as exc:
+                log.warning("could not report the admins to vex-auth: %s", exc)
+            await asyncio.sleep(REPORT_RETRY_S)
+
+    async def start_report() -> None:
+        if signin is not None:
+            app.state.report = asyncio.create_task(report_admins(signin))  # kept, or it could be collected
+
+    app.router.on_startup.append(start_report)
     site_origins = {o.strip().rstrip("/").lower() for o in settings.admin_site_origins if o.strip()}
     # The site this worker signs in for (its callback's origin) is always one: its own pages reach
     # /admin/session through the site's proxy, and a browser sends Origin with every POST.

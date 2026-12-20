@@ -40,6 +40,7 @@ class FakeAuth:
         self.down = False
         self.refuse: str | None = None
         self.checks = 0
+        self.reported: list[set[str]] = []
         self.fetched: list[bool] = []  # per redemption: was it a POST /v2/codes code
 
     def authorize_url(self, state: str) -> str:
@@ -66,6 +67,12 @@ class FakeAuth:
         if self.down:
             raise SignInError("down")
         return sid not in self.signed_out
+
+    async def report_admins(self, ids: set[str]) -> None:
+        if self.down:
+            self.down = False
+            raise SignInError("down")
+        self.reported.append(ids)
 
 
 @pytest.fixture
@@ -432,6 +439,25 @@ async def test_a_fetched_code_is_redeemed_with_the_first_registered_redirect_uri
     await client.redeem("a")
     await client.redeem("b", fetched=True)
     assert [b["redirect_uri"] for b in bodies] == ["https://vods.test/cb", "https://vods.test/first"]
+
+
+async def test_client_reports_the_admins():
+    bodies = []
+    status = 204
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert (request.method, request.url.path) == ("PUT", "/v2/service")
+        bodies.append(json.loads(request.content))
+        return httpx.Response(status)
+
+    client = VexAuth(
+        "https://auth.test", "", "vods-admin", "sec", "https://x/cb", transport=httpx.MockTransport(handler)
+    )
+    await client.report_admins({"2", "1"})
+    assert bodies == [{"permissions": [], "admins": ["1", "2"]}]
+    status = 500
+    with pytest.raises(SignInError):
+        await client.report_admins({"1"})
 
 
 async def test_client_talks_to_vex_auth():

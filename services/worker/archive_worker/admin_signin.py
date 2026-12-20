@@ -27,6 +27,7 @@ from archive_common.config import Settings
 STATE_TTL_S = 600
 STATE_COOKIE = "archive_signin"
 CHECK_S = 60
+REPORT_RETRY_S = 60
 #: The ``auth_error`` values the login page knows how to explain.
 #: ``misconfigured``: vex-auth refused this worker itself (wrong client secret, unknown client).
 ERRORS = ("denied", "expired", "twitch", "not_allowed", "unavailable", "misconfigured")
@@ -71,6 +72,10 @@ class AuthClient(Protocol):
 
     async def active(self, sid: str) -> bool:
         """Whether the vex-auth session is still signed in. Raises SignInError if unsure."""
+        ...
+
+    async def report_admins(self, ids: set[str]) -> None:
+        """Tells vex-auth who the admins are, for vexoul.net's permissions page. Raises SignInError."""
         ...
 
 
@@ -135,6 +140,14 @@ class VexAuth:
         if r.status_code != 200:
             raise SignInError(f"vex-auth answered {r.status_code}")
         return bool(r.json().get("active"))
+
+    async def report_admins(self, ids: set[str]) -> None:
+        try:
+            r = await self._http.put("/v2/service", json={"permissions": [], "admins": sorted(ids)})
+        except httpx.HTTPError as exc:
+            raise SignInError(f"vex-auth unreachable: {exc}") from exc
+        if r.status_code != 204:
+            raise SignInError(f"vex-auth answered {r.status_code}")
 
 
 class Pending(NamedTuple):
