@@ -17,7 +17,7 @@ import uuid
 from typing import Annotated, Any, Literal, get_args
 
 from archive_common.models import BotLog, ChatReport, Log, Vod
-from archive_common.serialize import played_by_shown
+from archive_common.serialize import reachable
 from archive_common.timeutil import hhmmss_to_seconds
 from fastapi import APIRouter, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -128,8 +128,8 @@ def chat_reports_router(engine: AsyncEngine, proxies: Networks) -> APIRouter:
             errors = [{**e, "loc": ("body", *e["loc"])} for e in exc.errors(include_url=False)]
             raise RequestValidationError(errors) from None
         async with engine.begin() as conn:
-            vod = (await conn.execute(select(vt.hidden, vt.duration).where(vt.id == body.vod_id))).first()
-            if vod is None or (vod.hidden and not (await conn.execute(select(played_by_shown(body.vod_id)))).scalar()):
+            vod = (await conn.execute(select(vt.duration).where(vt.id == body.vod_id, reachable()))).first()
+            if vod is None:
                 raise ApiError(404, "vod_not_found", "No such VOD.")
             duration = hhmmss_to_seconds(vod.duration)
             if duration and body.offset_seconds > duration + OFFSET_SLACK_S:

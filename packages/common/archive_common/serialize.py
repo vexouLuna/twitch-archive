@@ -342,16 +342,24 @@ async def nested_segments(
 async def flat_segments(conn: AsyncConnection, ids: list[str]) -> dict[str, list[Segment]]:
     """The segments of each synthetic VOD in ``ids``, resolved and flattened (``segments.flatten``):
     windows of real VODs only, each with its stream. A VOD that isn't synthetic has no entry."""
+    return (await _flat_and_live(conn, ids))[0]
+
+
+async def _flat_and_live(
+    conn: AsyncConnection, ids: list[str]
+) -> tuple[dict[str, list[Segment]], dict[str, dt.datetime | None]]:
+    """``flat_segments``, and when each VOD they are made of went live (``createdAt``), for ``live_span``."""
     raw, supersedes = await nested_segments(conn, ids, MAX_DEPTH + 2)  # each level's sources, then theirs
     if not raw:
-        return {}
-    sources = {x.source_id for v in raw.values() for x in v}
-    durations = {
-        vod_id: float(duration_seconds(duration) or 0)
-        for vod_id, duration in await conn.execute(select(_vt.c.id, _vt.c.duration).where(_vt.c.id.in_(sources)))
-    }
+        return {}, {}
+    source_ids = {x.source_id for v in raw.values() for x in v}
+    sources = (
+        await conn.execute(select(_vt.c.id, _vt.c.duration, _vt.c.createdAt).where(_vt.c.id.in_(source_ids)))
+    ).all()
+    durations = {vod_id: float(duration_seconds(duration) or 0) for vod_id, duration, _ in sources}
     resolved = {k: resolve(v, durations) for k, v in raw.items()}
-    return {k: flatten(resolved[k], resolved, supersedes, supersedes[k]) for k in ids if k in resolved}
+    flat = {k: flatten(resolved[k], resolved, supersedes, supersedes[k]) for k in ids if k in resolved}
+    return flat, {vod_id: created_at for vod_id, _, created_at in sources}
 
 
 def live_span(segs: list[Segment], live: Mapping[str, dt.datetime | None]) -> tuple[dt.datetime, dt.datetime] | None:
@@ -373,9 +381,7 @@ def _live_span(segs: list[Segment], live: Mapping[str, dt.datetime | None]) -> d
 async def live_spans(conn: AsyncConnection) -> dict[str, tuple[dt.datetime, dt.datetime] | None]:
     """``live_span`` of every synthetic VOD (what its ``firstLiveAt``/``lastLiveAt`` say), for filtering on them."""
     ids = list((await conn.execute(select(_vt.c.id).where(_vt.c.synthetic.is_not(None)))).scalars())
-    resolved = await flat_segments(conn, ids)
-    real = list({x.source_id for v in resolved.values() for x in v})
-    live = dict((await conn.execute(select(_vt.c.id, _vt.c.createdAt).where(_vt.c.id.in_(real)))).all()) if real else {}
+    resolved, live = await _flat_and_live(conn, ids)
     return {vod_id: live_span(resolved.get(vod_id, []), live) for vod_id in ids}
 
 
@@ -388,12 +394,15 @@ async def attach_segments(conn: AsyncConnection, vods: list[dict[str, Any]]) -> 
     ids = [v["id"] for v in vods if "id" in v]
     if not ids:
         return
-    syn = _vt.alias("syn")
+    syn, src = _vt.alias("syn"), _vt.alias("src")
     rows = (
         (
             await conn.execute(
-                select(_sgt, syn.c.title, syn.c.tags, syn.c.synthetic, syn.c.hidden)
+                select(
+                    _sgt, syn.c.title, syn.c.tags, syn.c.synthetic, syn.c.hidden, src.c.hidden.label("source_hidden")
+                )
                 .join(syn, syn.c.id == _sgt.c.vod_id)
+                .join(src, src.c.id == _sgt.c.source_id)
                 .where(or_(_sgt.c.vod_id.in_(ids), _sgt.c.source_id.in_(ids)))
                 .order_by(syn.c.createdAt, _sgt.c.vod_id, _sgt.c.pos)
             )
@@ -403,9 +412,7 @@ async def attach_segments(conn: AsyncConnection, vods: list[dict[str, Any]]) -> 
     )
     if not rows:
         return
-    resolved = await flat_segments(conn, list({r["vod_id"] for r in rows if r["vod_id"] in ids}))
-    real = list({x.source_id for v in resolved.values() for x in v})
-    live = dict((await conn.execute(select(_vt.c.id, _vt.c.createdAt).where(_vt.c.id.in_(real)))).all()) if real else {}
+    resolved, live = await _flat_and_live(conn, list({r["vod_id"] for r in rows if r["vod_id"] in ids}))
     # The shown synthetic VODs each source is in, for appears_in; a hidden source in exactly one is
     # superseded_by it instead (each of its parts there, so a link's ?t= maps over; ADR 0005).
     used: dict[str, dict[str, Any]] = {}
@@ -425,9 +432,7 @@ async def attach_segments(conn: AsyncConnection, vods: list[dict[str, Any]]) -> 
                 "at": seconds(seg.at),
             }
         )
-    hidden = set(
-        (await conn.execute(select(_vt.c.id).where(_vt.c.id.in_(list(used)), _vt.c.hidden.is_(True)))).scalars()
-    )
+    hidden = {r["source_id"] for r in rows if r["source_hidden"]}
     for vod in vods:
         segs = resolved.get(vod["id"])
         if segs is not None and "synthetic" in vod:  # (not when $select left it out)
