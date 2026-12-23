@@ -100,6 +100,19 @@ def _muted_copy(url: str, dest: Path, exc: BaseException) -> tuple[str, Path] | 
     return url.replace(dest.name, muted), dest.with_name(muted)
 
 
+async def _download_or_muted(
+    items: list[tuple[str, Path]], concurrency: int
+) -> tuple[list[tuple[Path, BaseException]], dict[str, str]]:
+    """``_download_all``, then the muted copy of each segment Twitch refused (``_muted_copy``): what still
+    failed, and the names of the muted copies by the name of the segment each stands in for."""
+    failures = await _download_all(items, concurrency)
+    urls = {dest: url for url, dest in items}
+    copies = {dest: copy for dest, exc in failures if (copy := _muted_copy(urls[dest], dest, exc))}
+    lost = {dest for dest, _ in await _download_all(list(copies.values()), concurrency)}
+    got = {dest.name: copy.name for dest, (_, copy) in copies.items() if copy not in lost}
+    return [(dest, exc) for dest, exc in failures if dest.name not in got], got
+
+
 async def _sync_segments(ctx: JobContext, pl: hls.MediaPlaylist, base: str) -> tuple[int, int]:
     """Download missing segments and rewrite the local playlist. Returns (missing, failed)."""
     d = ctx.hls_dir
@@ -125,18 +138,11 @@ async def _sync_segments(ctx: JobContext, pl: hls.MediaPlaylist, base: str) -> t
             todo.append((_abs(base, seg.uri), d / name))
         entries.append((name, seg.duration, False))
 
-    concurrency = ctx.settings.segment_concurrency
-    failures = await _download_all(todo, concurrency) if todo else []
-    urls = {dest: url for url, dest in todo}
-    copies = {dest: copy for dest, exc in failures if (copy := _muted_copy(urls[dest], dest, exc))}
-    if copies:
-        lost = {dest for dest, _ in await _download_all(list(copies.values()), concurrency)}
-        got = {dest.name: copy.name for dest, (_, copy) in copies.items() if copy not in lost}
-        if got:
-            ctx.log.warning("Twitch refused %d unmuted segment(s); captured their muted copies", len(got))
-            failures = [(dest, exc) for dest, exc in failures if dest.name not in got]
-            entries = [(got.get(name, name), dur, disc) for name, dur, disc in entries]
-            have.update(got.values())
+    failures, muted_copies = await _download_or_muted(todo, ctx.settings.segment_concurrency)
+    if muted_copies:
+        ctx.log.warning("Twitch refused %d unmuted segment(s); captured their muted copies", len(muted_copies))
+        entries = [(muted_copies.get(name, name), dur, disc) for name, dur, disc in entries]
+        have.update(muted_copies.values())
     for dest, exc in failures[:5]:
         ctx.log.warning("segment %s failed: %s", dest.name, exc)
     failed = {dest.name for dest, _ in failures}
@@ -236,21 +242,21 @@ async def _live_variant(ctx: JobContext, login: str) -> tuple[str, str | None] |
     return (source or max(variants, key=lambda v: v.bandwidth)).uri, tok.viewer
 
 
-def _load_times(path: Path) -> list[tuple[float, float | None]]:
-    """(duration, wall-clock start) of each recorded segment; None in entries saved before it was."""
-    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
-    return [(e["duration"], e.get("pdt")) for e in (json.loads(line) for line in lines if line.strip())]
+def _load_rows(path: Path) -> list[dict[str, Any]]:
+    """``segments.jsonl``: each recorded segment's ``name``, ``duration``, ``disc`` and ``pdt`` (its wall-clock
+    start; missing in entries saved before it was)."""
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def _load_entries(path: Path) -> list[tuple[str, float, bool]]:
-    if not path.exists():
-        return []
-    out = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            e = json.loads(line)
-            out.append((e["name"], e["duration"], e["disc"]))
-    return out
+def _write_recording(ctx: JobContext, rows: list[dict[str, Any]], init_name: str | None = None) -> list[list[float]]:
+    """The recording's ``index.m3u8`` and ``payload.timeline`` (where the VOD's chapters are in it, for split
+    and describe) from its rows; the timeline."""
+    entries = [(r["name"], r["duration"], r["disc"]) for r in rows]
+    playlist = hls.write_local_playlist(entries, init_name=init_name)
+    (ctx.hls_dir / "index.m3u8").write_text(playlist, encoding="utf-8")
+    timeline = planning.recording_timeline([(r["duration"], r.get("pdt")) for r in rows])
+    ctx.payload["timeline"] = timeline
+    return timeline
 
 
 async def live_record(ctx: JobContext) -> None:
@@ -356,32 +362,24 @@ async def live_record(ctx: JobContext) -> None:
                 idle = 0
             await asyncio.sleep(s.live_poll_interval_seconds)
 
-    entries = _load_entries(index_file)
-    if not entries:
+    rows = _load_rows(index_file)
+    if not rows:
         raise StepError("live recording captured no segments")
-    playlist = hls.write_local_playlist(entries, init_name=init_name)
-    (d / "index.m3u8").write_text(playlist, encoding="utf-8")
     ctx.payload["fmp4"] = bool(init_name)
-    timeline = planning.recording_timeline(_load_times(index_file))
-    ctx.payload["timeline"] = timeline  # where the VOD's chapters are in the recording (split, describe)
-    holes = planning.timeline_holes(timeline)
+    holes = planning.timeline_holes(_write_recording(ctx, rows, init_name))
     if not holes:
-        ctx.log.info("live recording finished: %d segments, no gaps", len(entries))
+        ctx.log.info("live recording finished: %d segments, no gaps", len(rows))
         return
     rec, _, longest = max(holes, key=lambda h: h[2])
     log = ctx.log.warning if longest >= planning.GAP_REVIEW_SECONDS else ctx.log.info
     log(
         "live recording finished: %d segments, %d gap(s) missing %s in all (longest %s, at %s in the recording)",
-        len(entries),
+        len(rows),
         len(holes),
         format_hhmmss(sum(h[2] for h in holes)),
         format_hhmmss(longest),
         format_hhmmss(rec),
     )
-
-
-def _load_rows(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 async def fill_from_vod(ctx: JobContext, holes: list[tuple[float, float]], vod_start: float) -> float:
@@ -436,9 +434,7 @@ async def fill_from_vod(ctx: JobContext, holes: list[tuple[float, float]], vod_s
     tmp = index_file.with_name(index_file.name + ".tmp")
     tmp.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
     os.replace(tmp, index_file)
-    entries = [(r["name"], r["duration"], r["disc"]) for r in rows]
-    (d / "index.m3u8").write_text(hls.write_local_playlist(entries), encoding="utf-8")
-    ctx.payload["timeline"] = planning.recording_timeline([(r["duration"], r.get("pdt")) for r in rows])
+    _write_recording(ctx, rows)
     return added
 
 
@@ -456,15 +452,11 @@ async def _check_joinable(live: Path, vod: Path) -> None:
 
 async def _fetch_vod_segments(ctx: JobContext, items: list[tuple[str, Path]]) -> list[str]:
     """Download VOD segments, a refused unmuted one as its muted copy; the local names, in order."""
-    concurrency = ctx.settings.segment_concurrency
-    failures = await _download_all(items, concurrency)
-    urls = {dest: url for url, dest in items}
-    copies = {dest: copy for dest, exc in failures if (copy := _muted_copy(urls[dest], dest, exc))}
-    lost = {dest for dest, _ in await _download_all(list(copies.values()), concurrency)} if copies else set()
-    failed = [dest for dest, _ in failures if dest not in copies or copies[dest][1] in lost]
-    if failed:
-        raise StepError(f"{len(failed)} VOD segment(s) failed to download (first: {failed[0].name}); retry the job")
-    return [copies[dest][1].name if dest in copies else dest.name for _, dest in items]
+    failures, muted_copies = await _download_or_muted(items, ctx.settings.segment_concurrency)
+    if failures:
+        first = failures[0][0].name
+        raise StepError(f"{len(failures)} VOD segment(s) failed to download (first: {first}); retry the job")
+    return [muted_copies.get(dest.name, dest.name) for _, dest in items]
 
 
 async def _still_live(ctx: JobContext, stream_id: str | None = None) -> bool:
