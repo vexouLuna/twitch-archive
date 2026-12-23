@@ -24,18 +24,15 @@ from urllib.parse import urlencode
 
 from archive_common import audit, http
 from archive_common.config import Settings
-from archive_common.db import execute, get_sessionmaker
-from archive_common.models import AppState
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
-from sqlalchemy.dialects.postgresql import insert
 from vex_platform.actor import Actor
 from vex_platform.audit import AuditEntry
 
-from . import youtube_quota
+from . import app_state, youtube_quota
 
 log = logging.getLogger(__name__)
 
@@ -131,14 +128,11 @@ class YouTubeNotAuthorized(RuntimeError):
 
 
 async def load_token() -> dict[str, Any] | None:
-    async with get_sessionmaker()() as s:
-        row = await s.get(AppState, STATE_KEY)
-        return row.value if row else None
+    return await app_state.get(STATE_KEY)
 
 
 async def save_token(value: dict[str, Any]) -> None:
-    stmt = insert(AppState).values(key=STATE_KEY, value=value)
-    await execute(stmt.on_conflict_do_update(index_elements=[AppState.key], set_={"value": value}))
+    await app_state.put(STATE_KEY, value)
 
 
 # ── OAuth consent flow (admin endpoints) ──────────────────────────────────

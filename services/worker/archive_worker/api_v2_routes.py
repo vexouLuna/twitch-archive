@@ -57,6 +57,7 @@ from vex_platform.audit.sqlalchemy import record
 
 from . import compose, jobs, site_tags, songs, synthetic, vod_edits, youtube
 from .admin_shared import AdminContext, AdminError, log
+from .api_v2 import audit_change, changed_by
 from .job_rows import ACTIVE, ALL_JOBS, RUNS
 from .runtime_settings import RuntimeSettings
 from .steps import content_check
@@ -69,11 +70,6 @@ VOD_LIST_MAX = 200
 
 def _actor(request: Request) -> Actor:
     return request.state.actor
-
-
-def _changed_by(actor: Actor) -> str:
-    """``settings.updated_by``, as the v1 routes write it: the login, else the caller."""
-    return actor.login or audit.legacy_actor(actor.kind, actor.id)
 
 
 def _snake_key(key: str) -> str:
@@ -160,7 +156,7 @@ def settings_router(runtime: RuntimeSettings, apply: Callable[[], None], auth: A
         try:
             await runtime.update(
                 changes,
-                _changed_by(actor),
+                changed_by(actor),
                 lambda before, after: AuditEntry(
                     "setting.update", actor, before=before, after=after, request_id=request_id(request)
                 ),
@@ -259,15 +255,7 @@ def storage_router(storage: Storage, auth: Auth) -> APIRouter:
         except StorageError as exc:
             code = {404: "folder_not_found", 409: "folder_in_use"}.get(exc.status)
             raise ApiError(exc.status, code, exc.msg) from None
-        await audit.write(
-            AuditEntry(
-                "storage.delete",
-                _actor(request),
-                f"storage:{area}/{name}",
-                detail=freed,
-                request_id=request_id(request),
-            )
-        )
+        await audit_change(request, "storage.delete", f"storage:{area}/{name}", detail=freed)
         return Freed(**freed)
 
     return router
@@ -378,10 +366,6 @@ async def _locked_vod(s: Any, vod_id: str) -> Vod:
     return vod  # type: ignore[no-any-return]
 
 
-# VodPatch field -> vod_edits.vod_fields' key.
-_V1_FIELDS = {"thumbnail_url": "thumbnailUrl", "created_at": "createdAt", "cut_reason": "cutReason"}
-
-
 def _row(vod: Vod) -> dict[str, Any]:
     return {
         "id": vod.id,
@@ -489,22 +473,16 @@ def vods_router(auth: Auth, settings: Settings) -> APIRouter:
 
     @router.get("/vods/{vod_id}")
     async def get_vod(vod_id: str) -> VodDetail:
-        async with get_sessionmaker()() as s:
-            vod = await s.get(Vod, vod_id)
-        if vod is None:
-            raise ApiError(404, "vod_not_found", f"no VOD {vod_id}")
-        return await _detail(vod)
+        return await _detail(await _vod(vod_id))
 
     @router.patch("/vods/{vod_id}")
     async def update_vod(request: Request, vod_id: str, patch: VodPatch) -> VodDetail:
         """Audited as ``vod.update`` with the fields sent, before and after."""
         sent = patch.model_dump(include=patch.model_fields_set)
         async with get_sessionmaker()() as s:
-            vod = await s.get(Vod, vod_id, with_for_update=True)
-            if vod is None:
-                raise ApiError(404, "vod_not_found", f"no VOD {vod_id}")
+            vod = await _locked_vod(s, vod_id)
             known = await site_tags.vod_tags(s, vod.tags) if "tags" in sent else ()
-            v1 = {_V1_FIELDS.get(k, k): v for k, v in sent.items()}
+            v1 = {_camel_key(k): v for k, v in sent.items()}  # vod_edits.vod_fields' keys
             try:
                 values = vod_edits.vod_fields(v1, known)
             except ValueError as exc:
@@ -596,15 +574,8 @@ def vods_router(auth: Auth, settings: Settings) -> APIRouter:
         which have no uploads of their own."""
         async with get_sessionmaker()() as s:
             vod = await _locked_vod(s, vod_id)
-            if uploads and vod.merged_into is not None:
-                raise ApiError(
-                    409,
-                    "vod_merged",
-                    f"{vod.id} was merged into {vod.merged_into.get('id')}; its uploads are that VOD's now. "
-                    "Undo the merge first",
-                )
-            if uploads and vod.synthetic is not None:
-                raise ApiError(409, "vod_synthetic", f"{vod.id} is synthetic: it has no uploads of its own to edit")
+            if uploads:
+                _refuse_no_uploads(vod, " to edit")
             try:
                 value = parse(vod)
             except ValueError as exc:
@@ -943,7 +914,7 @@ def _real(vods: dict[str, Vod], vod_id: str) -> Vod:
 
 
 async def _audit(request: Request, action: str, vod_id: str, **kwargs: Any) -> None:
-    await audit.write(AuditEntry(action, _actor(request), f"vod:{vod_id}", request_id=request_id(request), **kwargs))
+    await audit_change(request, action, f"vod:{vod_id}", **kwargs)
 
 
 # ── VOD and job actions: the ones that reach YouTube or queue jobs ─────────
@@ -1013,7 +984,7 @@ def _admin_refusals() -> Iterator[None]:
         raise ApiError(422, "invalid_job", str(exc)) from None
 
 
-def _refuse_no_uploads(vod: Vod) -> None:
+def _refuse_no_uploads(vod: Vod, to: str = "") -> None:
     """A merged or synthetic VOD has no uploads of its own."""
     if vod.merged_into is not None:
         raise ApiError(
@@ -1023,7 +994,7 @@ def _refuse_no_uploads(vod: Vod) -> None:
             "Undo the merge first",
         )
     if vod.synthetic is not None:
-        raise ApiError(409, "vod_synthetic", f"{vod.id} is synthetic: it has no uploads of its own")
+        raise ApiError(409, "vod_synthetic", f"{vod.id} is synthetic: it has no uploads of its own{to}")
 
 
 async def _vod(vod_id: str) -> Vod:
@@ -1132,15 +1103,8 @@ def actions_router(ctx: AdminContext, auth: Auth) -> APIRouter:
             run = await ctx.service.resume(job_id, actor=_actor(request))
         message = f"Job {job_id} resumed at step {run.step} ({body.decision})"
         ctx.service.note(run, message)
-        await audit.write(
-            AuditEntry(
-                "job.censor_review",
-                _actor(request),
-                f"job:{job_id}",
-                detail={"decision": body.decision, "vod": str(job.vod_id), "cut": cut},
-                request_id=request_id(request),
-            )
-        )
+        detail = {"decision": body.decision, "vod": str(job.vod_id), "cut": cut}
+        await audit_change(request, "job.censor_review", f"job:{job_id}", detail=detail)
         return JobQueued(job_id=job_id, message=message)
 
     @router.post("/jobs/{job_id}/gap-review")
@@ -1177,15 +1141,8 @@ def actions_router(ctx: AdminContext, auth: Auth) -> APIRouter:
             )
         message = f"Job {job_id} resumed at step {run.step} (gaps: {', '.join(body.decisions)})"
         ctx.service.note(run, message)
-        await audit.write(
-            AuditEntry(
-                "job.gap_review",
-                _actor(request),
-                f"job:{job_id}",
-                detail={"decisions": body.decisions, "vod": str(job.vod_id)},
-                request_id=request_id(request),
-            )
-        )
+        detail = {"decisions": body.decisions, "vod": str(job.vod_id)}
+        await audit_change(request, "job.gap_review", f"job:{job_id}", detail=detail)
         return JobQueued(job_id=job_id, message=message)
 
     return router

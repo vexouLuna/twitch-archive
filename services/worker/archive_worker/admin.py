@@ -582,8 +582,6 @@ def create_admin_app(
         deps=deps,
         settings=settings,
         service=service,
-        runtime=runtime,
-        storage=storage,
         helix=helix,
         auth=auth,
         started_at=started_at,

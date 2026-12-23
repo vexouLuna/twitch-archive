@@ -92,21 +92,14 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         await refuse_spliced(body["vodId"], "setting its duration from Twitch")
         video = await helix_video(body["vodId"])
         duration = format_hhmmss(parse_helix_duration(video.get("duration", "")))
-        await save_vod(str(body["vodId"]), duration=duration)
+        async with get_sessionmaker()() as s:
+            res = await s.execute(update(Vod).where(Vod.id == str(body["vodId"])).values(duration=duration))
+            if res.rowcount == 0:
+                raise AdminError(404, "No such VOD")
+            await s.commit()  # a database trigger tells archive-api to drop its cached copies
         return _ok("Saved duration!", duration=duration)
 
     # ── The dashboard's read of a VOD ───────────────────────────────────────────
-
-    async def save_vod(vod_id: str, **values: Any) -> None:
-        """Update a VOD row (a database trigger tells archive-api to drop its cached copies).
-        Hiding or showing it also drops its cached chat and emotes, which the trigger doesn't cover."""
-        async with get_sessionmaker()() as s:
-            res = await s.execute(update(Vod).where(Vod.id == vod_id).values(**values))
-            if res.rowcount == 0:
-                raise AdminError(404, "No such VOD")
-            if "hidden" in values:
-                await notify_rows_moved(s, vod_id)
-            await s.commit()
 
     async def admin_vod(vod_id: str) -> dict[str, Any]:
         """The VOD as GET /vods/{id} renders it, plus what only the dashboard needs."""
