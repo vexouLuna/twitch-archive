@@ -13,7 +13,7 @@ from archive_worker.admin import create_admin_app
 from archive_worker.context import JobContext
 from archive_worker.runtime_settings import BY_KEY, RuntimeSettings, validate
 from pydantic import SecretStr
-from sqlalchemy import delete, func, insert, select
+from sqlalchemy import delete, insert, select
 
 KEY = {"Authorization": "Bearer k"}
 TOUCHED = ("keep_hls", "split_duration", "restricted_games", "runner_concurrency", "manual_steps", "retired_key")
@@ -108,15 +108,10 @@ async def _clear():
 
 
 @pytest.fixture
-async def clean(db):
+async def clean(audit_mark):
     await _clear()
-    async with get_sessionmaker()() as s:
-        audit_after = (await s.execute(select(func.max(AUDIT_LOG.c.id)))).scalar() or 0
-    yield audit_after
+    yield audit_mark
     await _clear()
-    async with get_sessionmaker()() as s:
-        await s.execute(delete(AUDIT_LOG).where(AUDIT_LOG.c.id > audit_after))
-        await s.commit()
 
 
 async def test_overrides_apply_and_reset(clean, settings):

@@ -1,17 +1,10 @@
 """Migration 0022's VOD tags, up and down, in one transaction that's rolled back (needs the dev DB)."""
 
-import importlib.util
-from pathlib import Path
-
 import sqlalchemy as sa
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 
-PATH = Path(__file__).parents[2] / "migrations" / "versions" / "0022_tag_model.py"
-spec = importlib.util.spec_from_file_location("m0022", PATH)
-assert spec and spec.loader
-m0022 = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(m0022)
+from .helpers import load_migration, run_migration
+
+m0022 = load_migration("0022_tag_model.py")
 
 ROWS = {  # id: (tags, synthetic)
     "test-0022-real": (["compilation"], None),
@@ -34,25 +27,19 @@ def _check(conn: sa.Connection) -> None:
             ),
             {"id": vod_id, "tags": tags, "syn": synthetic},
         )
-    with Operations.context(MigrationContext.configure(conn)):
-        m0022.upgrade()
-        assert _tags(conn) == {
-            "test-0022-real": ["playthroughs", "vods"],
-            "test-0022-made": ["complete", "playthroughs"],
-            "test-0022-auto": ["compilation"],
-        }
-        m0022.downgrade()
-        assert _tags(conn) == {
-            "test-0022-real": ["compilation", "playthroughs", "vods"],
-            "test-0022-made": ["compilation", "complete", "playthroughs"],
-            "test-0022-auto": ["compilation"],
-        }
+    m0022.upgrade()
+    assert _tags(conn) == {
+        "test-0022-real": ["playthroughs", "vods"],
+        "test-0022-made": ["complete", "playthroughs"],
+        "test-0022-auto": ["compilation"],
+    }
+    m0022.downgrade()
+    assert _tags(conn) == {
+        "test-0022-real": ["compilation", "playthroughs", "vods"],
+        "test-0022-made": ["compilation", "complete", "playthroughs"],
+        "test-0022-auto": ["compilation"],
+    }
 
 
 async def test_compilation_only_stays_on_auto_and_comes_back_on_downgrade(db):
-    async with db.connect() as conn:
-        trans = await conn.begin()
-        try:
-            await conn.run_sync(_check)
-        finally:
-            await trans.rollback()
+    await run_migration(db, _check)

@@ -34,7 +34,7 @@ TEMPLATE = "https://static-cdn.jtvnw.net/ttv-boxart/509658-{width}x{height}.jpg"
 UNREACHABLE = "postgresql+asyncpg://nobody:nothing@127.0.0.1:1/archive"
 
 
-async def _reset(audit_after: int | None = None):
+async def _reset():
     async with get_sessionmaker()() as s:
         await s.execute(delete(Job).where(Job.vod_id == VOD))  # job_events cascade
         await s.execute(delete(RUNS).where(RUNS.c.subject == subject_of(VOD)))  # job_run_events cascade
@@ -43,16 +43,12 @@ async def _reset(audit_after: int | None = None):
         await s.execute(delete(Emote).where(Emote.vod_id == VOD))
         await s.execute(delete(Vod).where(Vod.id == VOD))
         await s.execute(delete(Stream).where(Stream.id == STREAM))
-        if audit_after is not None:
-            await s.execute(delete(AUDIT_LOG).where(AUDIT_LOG.c.id > audit_after))
         await s.commit()
 
 
 @pytest.fixture
-async def vod(db):
+async def vod(audit_mark):
     await _reset()
-    async with get_sessionmaker()() as s:
-        audit_after = (await s.execute(select(func.max(AUDIT_LOG.c.id)))).scalar() or 0
     async with get_sessionmaker()() as s:
         s.add(
             Vod(
@@ -65,7 +61,7 @@ async def vod(db):
         )
         await s.commit()
     yield VOD
-    await _reset(audit_after)
+    await _reset()
 
 
 @pytest.fixture
@@ -256,18 +252,6 @@ async def test_vod_editing(vod, app, make_ctx, monkeypatch):
     assert calls == []
     await metadata.chapters(make_ctx("chapters", vod, {"force": True}))
     assert calls == [vod]
-
-
-def game(start, end, name="Elden Ring", **extra):
-    return {
-        "start_time": start,
-        "end_time": end,
-        "game_id": "512953",
-        "game_name": name,
-        "video_provider": "youtube",
-        "video_id": f"yt-{start}",
-        **extra,
-    }
 
 
 async def test_a_hidden_vod_answers_like_a_missing_one(vod, app, api):
