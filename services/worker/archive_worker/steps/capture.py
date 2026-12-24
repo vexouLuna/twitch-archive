@@ -97,7 +97,8 @@ def _muted_copy(url: str, dest: Path, exc: BaseException) -> tuple[str, Path] | 
     muted = hls.muted_name(dest.name)
     if muted == dest.name:
         return None
-    return url.replace(dest.name, muted), dest.with_name(muted)
+    path, query, args = url.partition("?")  # its own name, not dest's: gap fill saves it as "vod-<name>"
+    return hls.muted_name(path) + query + args, dest.with_name(muted)
 
 
 async def _sync_segments(ctx: JobContext, pl: hls.MediaPlaylist, base: str) -> tuple[int, int]:
@@ -418,8 +419,12 @@ async def fill_from_vod(ctx: JobContext, holes: list[tuple[float, float]], vod_s
         items = [(_abs(base, seg.uri), d / f"vod-{hls.local_name(seg.uri)}") for seg, _ in picked]
         names = await _fetch_vod_segments(ctx, items[:1])  # checked before the rest are fetched
         if rows:
-            await _check_joinable(d / rows[max(at - 1, 0)]["name"], d / names[0])
+            recorded = await ffmpeg.stream_format(d / rows[max(at - 1, 0)]["name"])
+            await _check_joinable(recorded, d / names[0])
         names += await _fetch_vod_segments(ctx, items[1:]) if len(items) > 1 else []
+        muted = next((name for name in names if Path(name).stem.endswith("-muted")), names[0])
+        if rows and muted != names[0]:  # may be encoded otherwise than the plain ones
+            await _check_joinable(recorded, d / muted)
         new = [
             {"name": name, "duration": seg.duration, "disc": i == 0, "pdt": wall}
             for i, ((seg, wall), name) in enumerate(zip(picked, names, strict=True))
@@ -442,10 +447,10 @@ async def fill_from_vod(ctx: JobContext, holes: list[tuple[float, float]], vod_s
     return added
 
 
-async def _check_joinable(live: Path, vod: Path) -> None:
-    """Refuse the fill unless the VOD's segments are encoded as the recording's are (codecs, profile, size, pixel
-    format, frame rate, audio rate and channels): the MP4 is joined from both without re-encoding."""
-    a, b = await ffmpeg.stream_format(live), await ffmpeg.stream_format(vod)
+async def _check_joinable(recorded: list[dict[str, Any]], vod: Path) -> None:
+    """Refuse the fill unless the VOD's segments are encoded as the recording's are (``recorded``: codecs, profile,
+    size, pixel format, frame rate, audio rate and channels): the MP4 is joined from both without re-encoding."""
+    a, b = recorded, await ffmpeg.stream_format(vod)
     if a != b:
         diff = "; ".join(f"{x} vs {y}" for x, y in zip(a, b, strict=False) if x != y) or f"{len(a)} vs {len(b)} streams"
         raise StepRefused(
