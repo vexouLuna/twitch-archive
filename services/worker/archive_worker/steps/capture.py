@@ -97,7 +97,8 @@ def _muted_copy(url: str, dest: Path, exc: BaseException) -> tuple[str, Path] | 
     muted = hls.muted_name(dest.name)
     if muted == dest.name:
         return None
-    return url.replace(dest.name, muted), dest.with_name(muted)
+    path, query, args = url.partition("?")  # its own name, not dest's: gap fill saves it as "vod-<name>"
+    return hls.muted_name(path) + query + args, dest.with_name(muted)
 
 
 async def _sync_segments(ctx: JobContext, pl: hls.MediaPlaylist, base: str) -> tuple[int, int]:
