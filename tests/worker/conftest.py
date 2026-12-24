@@ -69,6 +69,21 @@ async def db():
 
 
 @pytest.fixture
+async def audit_mark(db):
+    """The audit log's last id; the entries the test adds after it are removed afterwards."""
+    from archive_common.audit import AUDIT_LOG
+    from archive_common.db import get_sessionmaker
+    from sqlalchemy import delete, func, select
+
+    async with get_sessionmaker()() as s:
+        mark = (await s.execute(select(func.max(AUDIT_LOG.c.id)))).scalar() or 0
+    yield mark
+    async with get_sessionmaker()() as s:
+        await s.execute(delete(AUDIT_LOG).where(AUDIT_LOG.c.id > mark))
+        await s.commit()
+
+
+@pytest.fixture
 async def make_service(deps, db):
     """``await make_service(start=True)``: a JobService whose runtime runs the kinds in ``jobs.KINDS``
     (a test's monkeypatched ones too) on the dev DB, closed after the test. ``start=False`` only

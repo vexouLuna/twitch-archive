@@ -2,15 +2,11 @@
 API lists them, the purge job drops old reporters' addresses; and migration 0031 up and down."""
 
 import datetime as dt
-import importlib.util
 import uuid
-from pathlib import Path
 
 import httpx
 import pytest
 import sqlalchemy as sa
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from archive_common.audit import AUDIT_LOG
 from archive_common.db import get_sessionmaker
 from archive_common.models import BotLog, ChatReport, Log, Vod
@@ -22,10 +18,11 @@ from pydantic import SecretStr
 from sqlalchemy import delete, select
 from vex_platform.jobs.schedules import next_after
 
+from .helpers import load_migration, run_migration
+
 VOD, HIDDEN = "test-chat-reports", "test-chat-reports-hidden"
 REPLAY_ID, BOT_ID = uuid.UUID("00000000-0000-4000-8000-00000000c0de"), "test-chat-reports-bot"
 KEY = {"Authorization": "Bearer k"}
-PATH = Path(__file__).parents[2] / "migrations" / "versions" / "0031_chat_reports.py"
 
 
 async def _reset():
@@ -201,35 +198,21 @@ def test_the_purge_is_a_seeded_daily_kind():
     assert next_after(cron, start) - start < dt.timedelta(days=1)
 
 
-def _migration():
-    spec = importlib.util.spec_from_file_location("m0031", PATH)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 HAS = sa.text(
     "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'chat_reports'"
 )
 
 
 def _check(conn: sa.Connection) -> None:
-    m0031 = _migration()
-    with Operations.context(MigrationContext.configure(conn)):
-        m0031.downgrade()
-        assert conn.execute(HAS).scalar() == 0
-        m0031.upgrade()
-        assert conn.execute(HAS).scalar() == 1
+    m0031 = load_migration("0031_chat_reports.py")
+    m0031.downgrade()
+    assert conn.execute(HAS).scalar() == 0
+    m0031.upgrade()
+    assert conn.execute(HAS).scalar() == 1
 
 
 async def test_migration_up_and_down(db):
-    async with db.connect() as conn:
-        trans = await conn.begin()
-        try:
-            await conn.run_sync(_check)
-        finally:
-            await trans.rollback()
+    await run_migration(db, _check)
 
 
 async def _add(user_key: str, n: int) -> list[int]:
@@ -296,21 +279,12 @@ HAS_HANDLED = sa.text(
 
 
 def _check_0032(conn: sa.Connection) -> None:
-    spec = importlib.util.spec_from_file_location("m0032", PATH.with_name("0032_chat_report_handled.py"))
-    assert spec and spec.loader
-    m0032 = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m0032)
-    with Operations.context(MigrationContext.configure(conn)):
-        m0032.downgrade()
-        assert conn.execute(HAS_HANDLED).scalar() == 0
-        m0032.upgrade()
-        assert conn.execute(HAS_HANDLED).scalar() == 1
+    m0032 = load_migration("0032_chat_report_handled.py")
+    m0032.downgrade()
+    assert conn.execute(HAS_HANDLED).scalar() == 0
+    m0032.upgrade()
+    assert conn.execute(HAS_HANDLED).scalar() == 1
 
 
 async def test_migration_0032_up_and_down(db):
-    async with db.connect() as conn:
-        trans = await conn.begin()
-        try:
-            await conn.run_sync(_check_0032)
-        finally:
-            await trans.rollback()
+    await run_migration(db, _check_0032)

@@ -89,7 +89,7 @@ async def _ffmpeg_to(out: Path, args: list[str]) -> Path:
 
 
 async def probe_duration(path: Path) -> float:
-    out = await _run([FFPROBE, "-v", "error", "-show_entries", "format=duration", "-of", "json", str(path)])
+    out = await run_probe(["-show_entries", "format=duration", "-of", "json", str(path)])
     return float(json.loads(out)["format"]["duration"])
 
 
@@ -121,8 +121,7 @@ async def encode_audio(src: Path, out: Path, max_seconds: float) -> Path:
 async def probe_video(path: Path) -> tuple[int, int, str]:
     """The first video stream's width, height and frame rate (ffprobe's fraction, e.g. ``30000/1001``)."""
     fields = "stream=width,height,avg_frame_rate,r_frame_rate"
-    args = ["-v", "error", "-select_streams", "v:0", "-show_entries", fields, "-of", "json", str(path)]
-    out = await _run([FFPROBE, *args])
+    out = await run_probe(["-select_streams", "v:0", "-show_entries", fields, "-of", "json", str(path)])
     s = json.loads(out)["streams"][0]
     rate = s.get("avg_frame_rate", "0/0")
     return int(s["width"]), int(s["height"]), s["r_frame_rate"] if rate.startswith("0/") else rate

@@ -13,8 +13,11 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from archive_common.config import TITLE_FIELDS, check_title
+from archive_common.segments import seconds
 from archive_common.serialize import box_art_image
 from archive_common.timeutil import format_hhmmss
+
+num_seconds = seconds  # planning.num_seconds is what the rest of the worker calls it
 
 # ── Chapters ──────────────────────────────────────────────────────────────
 #
@@ -137,11 +140,6 @@ def chapter(
         "end": num_seconds(length),
         "restricted": restricted,
     }
-
-
-def num_seconds(v: float) -> int | float:
-    v = round(float(v), 3)
-    return int(v) if v.is_integer() else v
 
 
 def restricted_game(name: str | None, restricted_games: list[str]) -> bool:
@@ -548,7 +546,7 @@ def plan_dmca(claims: list[dict[str, Any]]) -> DmcaPlan:
             mute.append(rng)
         if kind in ("CLAIM_TYPE_VISUAL", "CLAIM_TYPE_AUDIOVISUAL"):
             black.append(rng)
-    return DmcaPlan(_merge(mute), _merge(black))
+    return DmcaPlan(_union(mute), _union(black))
 
 
 def split_by_windows(
@@ -563,16 +561,6 @@ def split_by_windows(
         hit = offset is None or any(a + offset < end and b + offset > start for start, end in windows)
         (inside if hit else outside).append((a, b))
     return inside, outside
-
-
-def _merge(ranges: list[tuple[float, float]]) -> list[tuple[float, float]]:
-    out: list[tuple[float, float]] = []
-    for a, b in sorted(ranges):
-        if out and a <= out[-1][1]:
-            out[-1] = (out[-1][0], max(out[-1][1], b))
-        else:
-            out.append((a, b))
-    return out
 
 
 # ── Censor (vods.censor) ──────────────────────────────────────────────────
