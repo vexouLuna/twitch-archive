@@ -25,7 +25,6 @@ from typing import Any, BinaryIO
 from archive_common import audit
 from archive_common.config import Settings
 from archive_common.db import get_sessionmaker
-from archive_common.models import Vod
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
 from vex_platform.actor import Actor
@@ -34,6 +33,7 @@ from vex_platform.audit import AuditEntry
 from vex_platform.audit.sqlalchemy import record
 
 from . import media_lease
+from .api_v2_routes import _vod
 from .media_lease import Lease
 
 Auth = Callable[[Request], Any]
@@ -174,15 +174,10 @@ async def _chunks(f: BinaryIO, start: int, end: int, lease_id: str) -> AsyncIter
 def media_router(auth: Auth, settings: Settings) -> APIRouter:
     router = APIRouter(tags=["media"], dependencies=[Depends(auth)])
 
-    async def require_vod(vod_id: str) -> None:
-        async with get_sessionmaker()() as s:
-            if await s.get(Vod, vod_id) is None:
-                raise ApiError(404, "vod_not_found", f"no VOD {vod_id}")
-
     @router.get("/vods/{vod_id}/media")
     async def list_media(vod_id: str, lease: str | None = None) -> MediaList:
         """The files the preview can stream, and the lease's holder (``yours`` when it is ``lease``)."""
-        await require_vod(vod_id)
+        await _vod(vod_id)
         items = []
         for name in MediaName:
             path = await asyncio.to_thread(media_path, settings.vod_dir, vod_id, name)

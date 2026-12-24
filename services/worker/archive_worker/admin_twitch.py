@@ -7,7 +7,6 @@ import secrets
 import time
 from typing import Annotated, Any
 
-from archive_common import audit
 from archive_common.db import get_sessionmaker
 from archive_common.models import Vod
 from archive_common.serialize import box_art_template
@@ -16,14 +15,14 @@ from fastapi import Body, FastAPI, Request
 from pydantic import Field
 from sqlalchemy import select
 from vex_platform.actor import Actor
-from vex_platform.api import ApiError, ApiModel, Page, request_id
-from vex_platform.audit import AuditEntry
+from vex_platform.api import ApiError, ApiModel, Page
 
 from . import (
     jobs,
     twitch_viewer,
 )
 from .admin_shared import AdminContext, AdminError, _actor, _ok
+from .api_v2 import audit_change
 from .api_v2_routes import _admin_refusals, _snake, _wire
 from .vods import upsert_vod
 
@@ -66,10 +65,11 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         ids = [str(v["id"]) for v in videos]
         async with get_sessionmaker()() as s:
             rows = {v.id: v for v in (await s.execute(select(Vod).where(Vod.id.in_(ids)))).scalars()}
+        active = await jobs.active_by_vod(ids)
         out = []
         for video in videos:
             row = rows.get(str(video["id"]))
-            job = await jobs.find_active("archive", vod_id=str(video["id"]))
+            job = next((j for j in active.get(str(video["id"]), []) if j.kind == "archive"), None)
             out.append(
                 {
                     "id": str(video["id"]),
@@ -233,9 +233,6 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
 
     v2 = ctx.v2
 
-    async def v2_audit(request: Request, action: str, target: str | None, **fields: Any) -> None:
-        await audit.write(AuditEntry(action, request.state.actor, target, request_id=request_id(request), **fields))
-
     async def v2_viewer() -> dict[str, Any]:
         status = await viewer_check(fresh=True)
         if status is None:
@@ -262,7 +259,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         with _admin_refusals():
             added, skipped = await import_videos(body.vod_ids, body.paused)
         out = TwitchImported(added=_wire(added), skipped=_wire(skipped))
-        await v2_audit(request, "vod.twitch_import", None, detail={"paused": body.paused, **out.model_dump()})
+        await audit_change(request, "vod.twitch_import", None, detail={"paused": body.paused, **out.model_dump()})
         return out
 
     @v2.get("/twitch/viewer", tags=["twitch"])
@@ -279,7 +276,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             flow = await start_link()
         except twitch_viewer.ViewerTokenError as exc:
             raise ApiError(400, "twitch_refused", str(exc)) from exc  # not a 5xx: see the /admin route
-        await v2_audit(request, "twitch_viewer.link.start", twitch_viewer.AUDIT_TARGET)
+        await audit_change(request, "twitch_viewer.link.start", twitch_viewer.AUDIT_TARGET)
         return DeviceFlow(
             flow_id=flow["flow_id"],
             user_code=flow["user_code"],
@@ -305,14 +302,14 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             change = await paste(raw)
         except twitch_viewer.ViewerTokenError as exc:
             raise ApiError(422, "token_refused", str(exc)) from exc
-        await v2_audit(request, "twitch_viewer.paste", twitch_viewer.AUDIT_TARGET, **change)
+        await audit_change(request, "twitch_viewer.paste", twitch_viewer.AUDIT_TARGET, **change)
         return await v2_viewer()
 
     @v2.delete("/twitch/viewer", status_code=204, tags=["twitch"])
     async def v2_twitch_viewer_unlink(request: Request) -> None:
         """Forget the linked account (not revoked: sign out on Twitch to end it). Audited as
         ``twitch_viewer.unlink``."""
-        await v2_audit(request, "twitch_viewer.unlink", twitch_viewer.AUDIT_TARGET, **await unlink())
+        await audit_change(request, "twitch_viewer.unlink", twitch_viewer.AUDIT_TARGET, **await unlink())
 
 
 class TwitchJob(ApiModel):

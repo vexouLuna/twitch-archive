@@ -27,11 +27,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from archive_common.db import get_sessionmaker
-from archive_common.models import AppState
-from sqlalchemy.dialects.postgresql import insert
-
-from . import ffmpeg
+from . import app_state, ffmpeg
 
 STATE_KEY = "thumbnail_template"
 WIDTH, HEIGHT = 1280, 720
@@ -126,26 +122,21 @@ def check(raw: Any) -> dict[str, Any]:
 
 async def load() -> dict[str, Any]:
     """The saved template, or DEFAULT while none was saved (or the saved one no longer passes ``check``)."""
-    async with get_sessionmaker()() as s:
-        row = await s.get(AppState, STATE_KEY)
-    if row is None:
+    template = await app_state.get(STATE_KEY)
+    if template is None:
         return DEFAULT
     try:
-        return check(row.value)
+        return check(template)
     except TemplateError:
         return DEFAULT
 
 
 async def saved() -> bool:
-    async with get_sessionmaker()() as s:
-        return await s.get(AppState, STATE_KEY) is not None
+    return await app_state.get(STATE_KEY) is not None
 
 
 async def save(template: dict[str, Any]) -> None:
-    async with get_sessionmaker()() as s:
-        stmt = insert(AppState).values(key=STATE_KEY, value=template)
-        await s.execute(stmt.on_conflict_do_update(index_elements=[AppState.key], set_={"value": template}))
-        await s.commit()
+    await app_state.put(STATE_KEY, template)
 
 
 def label_of(kind: str, video_type: str) -> str:

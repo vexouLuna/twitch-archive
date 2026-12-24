@@ -27,7 +27,7 @@ from vex_platform.api import ApiError, LimitQuery, Page, UtcDatetime, decode_cur
 from vex_platform.audit.model import AuditEntry
 from vex_platform.audit.sqlalchemy import record
 
-from .api_v2 import Auth
+from .api_v2 import Auth, changed_by
 from .context import JobContext
 
 IP_KEEP_DAYS = 90
@@ -78,11 +78,6 @@ def _report(r: ChatReport) -> Report:
         reporter_ip=None if r.reporter_ip is None else str(r.reporter_ip),
         ip_purged=r.ip_purged_at is not None,
     )
-
-
-def _by(actor: Actor) -> str:
-    """``handled_by``: the login, else the caller (as ``settings.updated_by`` is written)."""
-    return actor.login or audit.legacy_actor(actor.kind, actor.id)
 
 
 def chat_reports_router(auth: Auth) -> APIRouter:
@@ -150,7 +145,7 @@ def chat_reports_router(auth: Auth) -> APIRouter:
             if row is None:
                 raise ApiError(404, "chat_report_not_found", f"no chat report {report_id}")
             if row.handled_at is None:
-                row.handled_at, row.handled_by = dt.datetime.now(dt.UTC), _by(actor)
+                row.handled_at, row.handled_by = dt.datetime.now(dt.UTC), changed_by(actor)
                 entry = AuditEntry(
                     "chat_report.handle", actor, f"chat_report:{report_id}", request_id=request_id(request)
                 )
@@ -168,7 +163,7 @@ def chat_reports_router(auth: Auth) -> APIRouter:
             result = await s.execute(
                 update(ChatReport)
                 .where(c.user_key == user_key, c.handled_at.is_(None))
-                .values(handled_at=func.now(), handled_by=_by(actor))
+                .values(handled_at=func.now(), handled_by=changed_by(actor))
             )
             count = int(result.rowcount)
             if count:

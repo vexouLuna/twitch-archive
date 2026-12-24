@@ -14,7 +14,6 @@ import secrets
 from pathlib import Path
 from typing import Any
 
-from archive_common import audit
 from archive_common.config import Settings
 from archive_common.db import get_sessionmaker
 from archive_common.models import Vod
@@ -30,12 +29,11 @@ from vex_platform.api import (
     decode_cursor,
     file_in_use,
     page_of,
-    request_id,
 )
-from vex_platform.audit import AuditEntry
 
 from . import songs
-from .api_v2_routes import Auth, _actor, _changed_by
+from .api_v2 import audit_change, changed_by
+from .api_v2_routes import Auth, _actor
 
 
 class Song(ApiModel):
@@ -99,16 +97,13 @@ def songs_router(auth: Auth, settings: Settings) -> APIRouter:
     async def add_song(request: Request, name: str) -> Song:
         """The body is the audio file itself (any content type); ``name`` is what the editor lists it as.
         Taken only if ffprobe reads it as audio, then stored re-encoded as AAC (at most 10 minutes)."""
-        actor = _actor(request)
         try:
             songs.clean_name(name)  # before the body is read
             upload = await _receive(request, songs.song_dir(data_dir))
-            meta = await songs.add(data_dir, upload, name, _changed_by(actor))
+            meta = await songs.add(data_dir, upload, name, changed_by(_actor(request)))
         except songs.SongError as exc:
             raise _refused(exc) from None
-        await audit.write(
-            AuditEntry("song.add", actor, f"song:{meta['id']}", after=meta, request_id=request_id(request))
-        )
+        await audit_change(request, "song.add", f"song:{meta['id']}", after=meta)
         return Song(**meta)
 
     @router.get("/songs/{song_id}/audio", response_model=None)
@@ -132,9 +127,7 @@ def songs_router(auth: Auth, settings: Settings) -> APIRouter:
             meta: dict[str, Any] = songs.delete(data_dir, song_id)
         except songs.SongError as exc:
             raise _refused(exc) from None
-        await audit.write(
-            AuditEntry("song.delete", _actor(request), f"song:{song_id}", before=meta, request_id=request_id(request))
-        )
+        await audit_change(request, "song.delete", f"song:{song_id}", before=meta)
         return Song(**meta)
 
     return router

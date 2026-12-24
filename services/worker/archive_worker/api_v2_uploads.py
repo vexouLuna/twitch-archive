@@ -18,18 +18,17 @@ import asyncio
 import datetime as dt
 from typing import Any, Literal
 
-from archive_common import audit
 from archive_common.db import get_sessionmaker
 from archive_common.models import Vod
 from archive_common.timeutil import format_hhmmss
 from fastapi import APIRouter, Depends, Request
 from pydantic import Field
-from vex_platform.api import ApiError, ApiModel, Page, UtcDatetime, request_id
-from vex_platform.audit import AuditEntry
+from vex_platform.api import ApiError, ApiModel, Page, UtcDatetime
 
 from . import custom_upload
 from .admin_shared import AdminContext
-from .api_v2_routes import Auth, _actor, _admin_refusals, _changed_by
+from .api_v2 import audit_change, changed_by
+from .api_v2_routes import Auth, _actor, _admin_refusals
 from .custom_upload import UploadError
 
 
@@ -73,20 +72,17 @@ def uploads_router(ctx: AdminContext, auth: Auth) -> APIRouter:
     async def start_upload(request: Request, body: UploadStart) -> Upload:
         """Room for ``size_bytes`` (at most ``custom_upload_max_gb``; 507 ``disk_full`` without twice that free)."""
         await asyncio.to_thread(custom_upload.sweep, settings.data_dir, settings.custom_upload_abandon_hours)
-        actor = _actor(request)
         try:
             up = custom_upload.start(
                 settings.data_dir,
                 body.filename,
                 body.size_bytes,
                 int(settings.custom_upload_max_gb * 2**30),
-                _changed_by(actor),
+                changed_by(_actor(request)),
             )
         except UploadError as exc:
             raise _refused(exc) from None
-        await audit.write(
-            AuditEntry("upload.start", actor, f"upload:{up['id']}", after=up, request_id=request_id(request))
-        )
+        await audit_change(request, "upload.start", f"upload:{up['id']}", after=up)
         return Upload(**up)
 
     @router.get("/uploads")
@@ -115,11 +111,7 @@ def uploads_router(ctx: AdminContext, auth: Auth) -> APIRouter:
             up = custom_upload.cancel(settings.data_dir, upload_id)
         except UploadError as exc:
             raise _refused(exc) from None
-        await audit.write(
-            AuditEntry(
-                "upload.cancel", _actor(request), f"upload:{upload_id}", before=up, request_id=request_id(request)
-            )
-        )
+        await audit_change(request, "upload.cancel", f"upload:{upload_id}", before=up)
         return Upload(**up)
 
     @router.post("/uploads/{upload_id}/finish", status_code=201)
@@ -150,15 +142,8 @@ def uploads_router(ctx: AdminContext, auth: Auth) -> APIRouter:
         }
         with _admin_refusals():
             job = await ctx.enqueue("custom_upload", upload_id, payload)
-        await audit.write(
-            AuditEntry(
-                "upload.finish",
-                _actor(request),
-                f"vod:{upload_id}",
-                after={"title": title, "privacy": privacy, "size_bytes": up["size_bytes"], "job_id": job.id},
-                request_id=request_id(request),
-            )
-        )
+        after = {"title": title, "privacy": privacy, "size_bytes": up["size_bytes"], "job_id": job.id}
+        await audit_change(request, "upload.finish", f"vod:{upload_id}", after=after)
         return UploadFinished(vod_id=upload_id, job_id=job.id, duration_seconds=seconds)
 
     return router
