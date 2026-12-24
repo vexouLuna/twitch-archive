@@ -19,8 +19,6 @@ from ..context import JobContext, StepError
 from .capture import fill_from_vod
 from .media import finalize
 
-DECISIONS = ("fill", "skip")
-
 
 def long_holes(timeline: list[list[float]]) -> list[tuple[float, float, float]]:
     return [h for h in planning.timeline_holes(timeline) if h[2] >= planning.GAP_REVIEW_SECONDS]

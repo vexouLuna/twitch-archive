@@ -491,6 +491,11 @@ def _plays(segments: list[Segment]) -> list[tuple[str, float, float | None, floa
     return [(x.source_id, x.start, x.end, x.at) for x in segments]
 
 
+async def _audit(action: str, vod_id: str, **fields: Any) -> None:
+    """A change the worker made on its own."""
+    await audit.write(AuditEntry(action, SYSTEM, f"vod:{vod_id}", **fields))
+
+
 async def refresh_auto() -> list[str]:
     """Write each auto playthrough's segments from its game's windows again where they differ; each
     change is audited as ``synthetic.update`` by the system. Returns the ones changed."""
@@ -507,9 +512,7 @@ async def refresh_auto() -> list[str]:
         except SyntheticError as exc:
             log.warning("auto playthrough %s not refreshed: %s", vod_id, exc.msg)
             continue
-        await audit.write(
-            AuditEntry("synthetic.update", SYSTEM, f"vod:{vod_id}", before=before, after=after, detail={"auto": auto})
-        )
+        await _audit("synthetic.update", vod_id, before=before, after=after, detail={"auto": auto})
         log.info("refreshed auto playthrough %s", vod_id)
         done.append(vod_id)
     return done
@@ -616,15 +619,7 @@ async def auto_merge(vod_id: str, gap_minutes: float) -> str | None:
                 return None
             segments = _composed(compose.merge_all, [source_of(prev), source_of(new)], [None])  # type: ignore[no-untyped-call]
             view = await create(compose.merge_all_id(prev.id), segments, supersedes=True)
-            await audit.write(
-                AuditEntry(
-                    "synthetic.create",
-                    SYSTEM,
-                    f"vod:{view['id']}",
-                    after=view,
-                    detail={"merge": [prev.id, new.id], "auto": True},
-                )
-            )
+            await _audit("synthetic.create", view["id"], after=view, detail={"merge": [prev.id, new.id], "auto": True})
             return str(view["id"])
         if len(merges) > 1 or merges[0]["segments"][-1]["vodId"] != prev.id:
             return None
@@ -638,16 +633,8 @@ async def auto_merge(vod_id: str, gap_minutes: float) -> str | None:
             return None
         segments = _composed(compose.merge_all, [*sources, source_of(new)], [None] * len(sources))  # type: ignore[no-untyped-call]
     before, after = await change(merge_id, segments=segments, supersedes=True)
-    await audit.write(
-        AuditEntry(
-            "synthetic.update",
-            SYSTEM,
-            f"vod:{merge_id}",
-            before=before,
-            after=after,
-            detail={"merge": [*ids, new.id], "auto": True},
-        )
-    )
+    detail = {"merge": [*ids, new.id], "auto": True}
+    await _audit("synthetic.update", merge_id, before=before, after=after, detail=detail)
     return str(merge_id)
 
 

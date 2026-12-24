@@ -17,7 +17,7 @@ from pathlib import Path
 
 import uvicorn
 from archive_common import http, logs
-from archive_common.config import get_settings
+from archive_common.config import Settings, get_settings
 from archive_common.twitch.gql import Gql
 from archive_common.twitch.helix import Helix
 from fastapi import FastAPI
@@ -78,6 +78,10 @@ async def _reload_settings(runtime: RuntimeSettings, service: jobs.JobService) -
             log.exception("could not reload the runtime settings")
 
 
+def _deps(settings: Settings, events: JobEvents | None = None) -> Deps:
+    return Deps(settings, Helix(settings), Gql(settings), youtube.YouTube(settings), events or JobEvents())
+
+
 async def serve(dry_run: bool = False) -> None:
     settings = get_settings()
     if dry_run:
@@ -86,7 +90,7 @@ async def serve(dry_run: bool = False) -> None:
     await runtime.load()  # the dashboard's overrides, over the env values
     events = JobEvents()
     events.install()  # job log lines -> GET /admin/jobs/{id}/events
-    deps = Deps(settings, Helix(settings), Gql(settings), youtube.YouTube(settings), events)
+    deps = _deps(settings, events)
     service = jobs.JobService.create(deps)
     monitor = Monitor(deps.helix, service, settings)
     if settings.admin_apart:
@@ -158,7 +162,7 @@ async def serve_admin() -> None:
     settings = get_settings()
     runtime = RuntimeSettings(settings)
     await runtime.load()
-    deps = Deps(settings, Helix(settings), Gql(settings), youtube.YouTube(settings), JobEvents())
+    deps = _deps(settings)
     service = jobs.JobService.create(deps)
     admin = _server(create_admin_app(deps, service, sessions=DbSessionStore(), runtime=runtime), settings)
     stop = _stop_on_signal()
@@ -186,7 +190,7 @@ async def serve_admin() -> None:
 
 async def _enqueue(kind: str, vod_id: str, payload: str | None) -> None:
     settings = get_settings()
-    service = jobs.JobService.create(Deps(settings, Helix(settings), Gql(settings), youtube.YouTube(settings)))
+    service = jobs.JobService.create(_deps(settings))
     await service.runtime.open()
     try:
         job = await service.enqueue(

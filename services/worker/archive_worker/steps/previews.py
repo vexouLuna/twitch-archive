@@ -187,10 +187,11 @@ async def previews_backfill(ctx: JobContext) -> None:
             for v in (await s.execute(stmt)).scalars()
             if any(isinstance(e, dict) and e.get("id") and not e.get("preview") for e in v.youtube or [])
         ]
+    active = await job_rows.active_by_vod([v.id for v in vods])
     queued = 0
     for i, vod in enumerate(vods):
         ctx.progress(100 * i / len(vods), 100, "percent", f"previews backfill: {vod.id} ({i + 1}/{len(vods)})")
-        if await job_rows.find_active("previews_fetch", vod_id=vod.id):
+        if any(job.kind == "previews_fetch" for job in active.get(vod.id, [])):
             ctx.log.info("skipping %s: a previews_fetch job is already queued or running", vod.id)
             continue
         job_id = await ctx.enqueue("previews_fetch", vod.id, {"backfill": True})

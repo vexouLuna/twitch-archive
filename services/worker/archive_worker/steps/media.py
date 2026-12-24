@@ -302,7 +302,7 @@ async def cleanup(ctx: JobContext) -> None:
         await asyncio.to_thread(shutil.rmtree, ctx.hls_dir, True)
         removed.append(ctx.hls_dir)
     if not s.keep_mp4 and ctx.default_mp4.exists():
-        ctx.default_mp4.unlink()
+        await asyncio.to_thread(ctx.default_mp4.unlink)  # freeing a multi-GB file can take a while
         removed.append(ctx.default_mp4)
     try:
         ctx.work_dir.rmdir()  # only if empty
