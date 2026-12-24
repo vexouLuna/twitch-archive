@@ -1,12 +1,17 @@
 """A live recording's long gaps: found, skipped as whole parts (a gap of the next upload), filled from the VOD."""
 
+import datetime as dt
 import json
+from types import SimpleNamespace
 
 import pytest
 import respx
+from archive_common import http
 from archive_worker import ffmpeg, planning
-from archive_worker.context import StepRefused
+from archive_worker.context import StepError, StepRefused
 from archive_worker.steps import capture as cap
+from archive_worker.steps import gaps
+from tenacity import wait_none
 
 # Live job 1293 (keeki, 2026-12-06): a worker outage of 1627 s at 12:56 in the recording, ad breaks after.
 TIMELINE = [
@@ -103,6 +108,102 @@ async def test_fill_puts_the_vod_segments_whose_middle_is_in_the_hole(make_ctx, 
     # A re-run (a crash before the job saved the hole as filled) adds nothing twice.
     assert await cap.fill_from_vod(ctx, [(start + 10, start + 30)], start) == 0
     assert len((d / "segments.jsonl").read_text().splitlines()) == 18
+
+
+@pytest.mark.parametrize("muted_status", [200, 403])
+@respx.mock
+async def test_fill_takes_the_muted_copy_of_a_segment_twitch_refuses(make_ctx, monkeypatch, muted_status):
+    # The segment's URL has Twitch's own name (1-unmuted.ts), the file here a "vod-" in front of it.
+    ctx = make_ctx("live", "100", {"type": "live", "stream_id": "557"})
+    d = ctx.hls_dir
+    d.mkdir(parents=True)
+    rows = [{"name": f"{i:09d}.ts", "duration": 10.0, "disc": False, "pdt": 1000.0 + 10 * i} for i in (0, 3)]
+    recorded = "".join(json.dumps(r) + "\n" for r in rows)
+    (d / "segments.jsonl").write_text(recorded, encoding="utf-8")
+    base = "https://d2nvs31859zcd8.cloudfront.net/0123456789abcdef0123_vexouluna_40123456789_1796522402/chunked"
+    vod = "#EXTM3U\n" + "".join(f"#EXTINF:10.000,\n{n}\n" for n in ("0.ts", "1-unmuted.ts", "2-unmuted.ts", "3.ts"))
+
+    async def variant(_ctx):
+        return f"{base}/index-dvr.m3u8", vod
+
+    async def same(_path):
+        return [{"codec_type": "video", "codec_name": "h264"}]
+
+    monkeypatch.setattr(cap, "_resolve_variant", variant)
+    monkeypatch.setattr(ffmpeg, "stream_format", same)
+    monkeypatch.setattr(http, "wait_exponential_jitter", lambda **_: wait_none())  # a 403 is retried first
+    respx.get(url__regex=r"/chunked/[12]-unmuted\.ts$").respond(403)
+    respx.get(f"{base}/1-muted.ts").respond(200, content=b"muted1")
+    respx.get(f"{base}/2-muted.ts").respond(muted_status, content=b"muted2")
+
+    if muted_status == 403:  # nothing left to fill it with: the recording stays as it was
+        with pytest.raises(StepError, match="1 VOD segment.* failed to download .first: vod-2-unmuted.ts"):
+            await cap.fill_from_vod(ctx, [(1010.0, 1030.0)], 1000.0)
+        assert (d / "segments.jsonl").read_text(encoding="utf-8") == recorded
+        assert not (d / "index.m3u8").exists()
+        return
+    assert await cap.fill_from_vod(ctx, [(1010.0, 1030.0)], 1000.0) == 20
+    names = [json.loads(line)["name"] for line in (d / "segments.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert names == ["000000000.ts", "vod-1-muted.ts", "vod-2-muted.ts", "000000003.ts"]
+    assert [(d / n).read_bytes() for n in names[1:3]] == [b"muted1", b"muted2"]
+
+
+@pytest.mark.parametrize("listed", ["6-muted.ts", "6-unmuted.ts"])  # as the playlist names it, or Twitch's fallback
+@pytest.mark.parametrize("muted_rate", ["48000", "44100"])
+@respx.mock
+async def test_fill_checks_a_muted_segment_too(make_ctx, monkeypatch, listed, muted_rate):
+    """Two gaps: the first has no muted segment; the second's first segment is plain and its second muted."""
+    ctx = make_ctx("live", "100", {"type": "live", "stream_id": "558"})
+    d = ctx.hls_dir
+    d.mkdir(parents=True)
+    rows = [{"name": f"{i:09d}.ts", "duration": 10.0, "disc": False, "pdt": 1000.0 + 10 * i} for i in (0, 3, 4, 7)]
+    files = {
+        d / "segments.jsonl": "".join(json.dumps(r) + "\n" for r in rows),
+        d / "index.m3u8": "as recorded",
+        ctx.default_mp4: "as converted",
+    }
+    for path, content in files.items():
+        path.write_text(content, encoding="utf-8")
+    base = "https://d2nvs31859zcd8.cloudfront.net/0123456789abcdef0123_vexouluna_40123456789_1796522402/chunked"
+    segments = [f"{n}.ts" for n in range(8)]
+    segments[6] = listed
+    vod = "#EXTM3U\n" + "".join(f"#EXTINF:10.000,\n{name}\n" for name in segments)
+    probed = []
+
+    async def variant(_ctx):
+        return f"{base}/index-dvr.m3u8", vod
+
+    async def probe(path):
+        probed.append(path.name)
+        return [{"codec_type": "audio", "sample_rate": muted_rate if path.name.endswith("-muted.ts") else "48000"}]
+
+    async def get_vod():
+        return SimpleNamespace(created_at=dt.datetime.fromtimestamp(1000, dt.UTC))
+
+    async def nothing(*_args):
+        return None
+
+    monkeypatch.setattr(cap, "_resolve_variant", variant)
+    monkeypatch.setattr(ffmpeg, "stream_format", probe)
+    monkeypatch.setattr(http, "wait_exponential_jitter", lambda **_: wait_none())
+    monkeypatch.setattr(ctx, "get_vod", get_vod)
+    monkeypatch.setattr(ctx, "save", nothing)
+    monkeypatch.setattr(gaps, "finalize", nothing)
+    respx.get(url__regex=r"/chunked/(\d|6-muted)\.ts$").respond(200, content=b"v")
+    respx.get(f"{base}/6-unmuted.ts").respond(403)
+
+    if muted_rate == "44100":
+        holes = [{"wall": wall, "seconds": 20.0, "decision": "fill"} for wall in (1010.0, 1050.0)]
+        ctx.payload["gap_review"] = {"holes": holes}
+        with pytest.raises(StepRefused, match="not encoded as the live recording.*48000.* vs .*44100"):
+            await gaps.gap_fill(ctx)
+        assert {path: path.read_text(encoding="utf-8") for path in files} == files
+        assert "timeline" not in ctx.payload and not any(h.get("filled") for h in holes)
+        return
+    assert await cap.fill_from_vod(ctx, [(1010.0, 1030.0), (1050.0, 1070.0)], 1000.0) == 40
+    names = [json.loads(line)["name"] for line in (d / "segments.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert names[1:3] == ["vod-1.ts", "vod-2.ts"] and names[5:7] == ["vod-5.ts", "vod-6-muted.ts"]
+    assert probed == ["000000000.ts", "vod-1.ts", "000000004.ts", "vod-5.ts", "vod-6-muted.ts"]
 
 
 @respx.mock

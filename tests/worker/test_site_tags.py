@@ -13,7 +13,7 @@ from archive_worker import jobs
 from archive_worker.admin import create_admin_app
 from archive_worker.site_tags import SiteTagError, is_color, validate
 from pydantic import SecretStr
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
 
 KEY = {"Authorization": "Bearer k"}
 SVG = {"content-type": "image/svg+xml", **KEY}
@@ -316,15 +316,10 @@ async def _clear():
 
 
 @pytest.fixture
-async def clean(db):
+async def clean(audit_mark):
     await _clear()
-    async with get_sessionmaker()() as s:
-        audit_after = (await s.execute(select(func.max(AUDIT_LOG.c.id)))).scalar() or 0
-    yield audit_after
+    yield audit_mark
     await _clear()
-    async with get_sessionmaker()() as s:
-        await s.execute(delete(AUDIT_LOG).where(AUDIT_LOG.c.id > audit_after))
-        await s.commit()
 
 
 @pytest.fixture

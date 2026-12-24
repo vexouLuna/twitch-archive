@@ -12,7 +12,7 @@ from archive_worker import jobs
 from archive_worker.admin import create_admin_app
 from archive_worker.storage import TRASH, Storage, StorageError, folder_path, scan
 from pydantic import SecretStr
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
 
 KEY = {"Authorization": "Bearer k"}
 KEPT, FAILED, ORPHAN = "test-storage-kept", "test-storage-failed", "test-storage-orphan"
@@ -65,20 +65,17 @@ def test_a_symlink_out_of_the_data_dir_is_refused(tmp_path):
     assert [f.name for f in scan(tmp_path / "data")] == []
 
 
-async def _reset(audit_after: int | None = None):
+async def _reset():
     async with get_sessionmaker()() as s:
         await s.execute(delete(Job).where(Job.vod_id.in_([KEPT, FAILED, ORPHAN])))
         await s.execute(delete(Vod).where(Vod.id.in_([KEPT, FAILED])))
-        if audit_after is not None:
-            await s.execute(delete(AUDIT_LOG).where(AUDIT_LOG.c.id > audit_after))
         await s.commit()
 
 
 @pytest.fixture
-async def world(db, settings):
+async def world(audit_mark, settings):
     await _reset()
     async with get_sessionmaker()() as s:
-        audit_after = (await s.execute(select(func.max(AUDIT_LOG.c.id)))).scalar() or 0
         now = dt.datetime.now(dt.UTC)
         s.add_all(
             [
@@ -100,8 +97,8 @@ async def world(db, settings):
     for name, size in ((KEPT, 10), (FAILED, 20), (ORPHAN, 30)):
         put(settings.data_dir / "vods" / name / f"{name}.mp4", size)
     put(settings.data_dir / "live" / STREAM / "hls" / "0.ts", 7)
-    yield audit_after
-    await _reset(audit_after)
+    yield audit_mark
+    await _reset()
 
 
 @pytest.fixture

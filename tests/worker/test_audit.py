@@ -107,7 +107,7 @@ async def test_admin_audit_shows_admins_in_the_old_shape(marks, deps):
         )
     )
     await audit.write(AuditEntry("job.enqueue", SYSTEM, "job:1"))  # the monitor: not an admin
-    app = create_admin_app(deps, jobs.JobService(deps, jobs.create_runtime(deps)))
+    app = create_admin_app(deps, jobs.JobService.create(deps))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://admin") as c:
         rows = (await c.get("/admin/audit?limit=5", headers={"Authorization": "Bearer k"})).json()["data"]
     newest = [r for r in rows if r["id"] > marks[1]]

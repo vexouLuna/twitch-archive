@@ -1,9 +1,7 @@
 """Custom uploads: the chunked store, the form's checks, the routes (dev DB + ffmpeg) and the remux step."""
 
 import os
-import shutil
 import subprocess
-import sys
 import time
 
 import pytest
@@ -17,12 +15,8 @@ from archive_worker.job_rows import RUNS
 from archive_worker.steps import custom
 from sqlalchemy import delete, text
 
+from .helpers import NEEDS_FFMPEG
 from .test_api_v2 import KEY, VOD, admin, vod  # noqa: F401 - fixtures
-
-NEEDS_FFMPEG = pytest.mark.skipif(
-    not shutil.which("ffmpeg") or sys.platform == "win32",
-    reason="ffmpeg, and asyncio subprocesses (not on Windows' selector loop)",
-)
 
 
 async def _body(*pieces: bytes):
