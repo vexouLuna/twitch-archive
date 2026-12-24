@@ -71,6 +71,7 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
     site_tags_cache = ResponseCache(SITE_TAGS_TTL if settings.cache_ttl_seconds else 0, maxsize=1)
     site_options_cache = ResponseCache(SITE_TAGS_TTL if settings.cache_ttl_seconds else 0, maxsize=1)
     emotes_cache, emotes_partial_cache = ResponseCache(6 * 3600, maxsize=1), ResponseCache(300, maxsize=1)
+    emotes_lock = asyncio.Lock()
     limiter = RateLimiter(settings.rate_limit_points, settings.rate_limit_window_seconds)
     proxies = parse_proxies(settings.api_trusted_proxies)
     helix = Helix(settings)
@@ -232,11 +233,12 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
 
     @app.get("/v1/emotes/third-party", response_model=None, responses={200: {"model": schemas.ThirdPartyEmotes}})
     async def third_party_emotes(request: Request):  # type: ignore[no-untyped-def]
-        body = emotes_cache.get("emotes") or emotes_partial_cache.get("emotes")
-        if body is None:
-            value = await fetch_third_party_emotes(settings.twitch_id)
-            body = JsonBody(value)
-            (emotes_partial_cache if value["failed"] else emotes_cache).set("emotes", body)
+        async with emotes_lock:  # concurrent misses share one round of provider requests
+            body = emotes_cache.get("emotes") or emotes_partial_cache.get("emotes")
+            if body is None:
+                value = await fetch_third_party_emotes(settings.twitch_id)
+                body = JsonBody(value)
+                (emotes_partial_cache if value["failed"] else emotes_cache).set("emotes", body)
         return body.response(request)
 
     # ── Seek-bar previews ─────────────────────────────────────────────────

@@ -43,6 +43,7 @@ class Service:
         self.settings = settings
         self.special = special or {}
         self.shown = true() if shown is None else shown  # rows that exist as far as find and get go
+        self.flags: tuple[str, ...] = ()  # boolean columns ``get`` adds to its item when true
 
     async def embed(self, conn: AsyncConnection, items: list[dict[str, Any]]) -> None:
         """Associations the legacy include() hooks added."""
@@ -82,7 +83,8 @@ class Service:
     async def get(self, conn: AsyncConnection, id_: str) -> dict[str, Any]:
         id_field = self.resource.by_key[self.resource.id_key]
         col = id_field.column
-        stmt = select(*self.resource.columns()).where(col == fq.typed_value(col, id_), self.shown)
+        flags = [self.resource.table.c[name] for name in self.flags]
+        stmt = select(*self.resource.columns(), *flags).where(col == fq.typed_value(col, id_), self.shown)
         try:
             row = (await conn.execute(stmt)).mappings().first()
         except DBAPIError as exc:
@@ -93,6 +95,7 @@ class Service:
             raise FeathersError(404, f"Nothing has the id '{id_}'")
         item = self.resource.to_json(row)  # type: ignore[arg-type]
         await self.embed(conn, [item])
+        item.update({name: True for name in self.flags if row[name]})
         return item
 
 
@@ -101,14 +104,8 @@ class VodsService(Service):
         special = {"chapters": fq.chapter_filter(VODS.table.c.chapters), "tags": _tags_filter}
         super().__init__(VODS, settings, special, reachable())
         self.listed = not_hidden()
-
-    async def get(self, conn: AsyncConnection, id_: str) -> dict[str, Any]:
-        """Also a hidden VOD that a shown synthetic VOD plays (``hidden: true``; ADR 0005)."""
-        item = await super().get(conn, id_)
-        hidden = (await conn.execute(select(VODS.table.c.hidden).where(VODS.table.c.id == item["id"]))).scalar()
-        if hidden:
-            item["hidden"] = True
-        return item
+        # ``get`` also answers for a hidden VOD that a shown synthetic VOD plays (``hidden: true``; ADR 0005).
+        self.flags = ("hidden",)
 
     async def embed(self, conn: AsyncConnection, items: list[dict[str, Any]]) -> None:
         await attach_segments(conn, items)
