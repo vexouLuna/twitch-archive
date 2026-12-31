@@ -1,7 +1,7 @@
-"""Capture golden responses from the legacy Feathers API.
+"""Capture golden responses from an archive-api running on a restored dump (docs/development.md).
 
 Usage:
-    python tests/api_contract/capture_golden.py http://legacy-host:3030
+    python tests/api_contract/capture_golden.py http://127.0.0.1:3030
 
 Writes tests/api_contract/golden.json: a list of {path, status, body}. The
 contract tests replay every path against archive-api and diff the bodies.
@@ -48,7 +48,7 @@ def main(base: str) -> None:
     out: list[dict[str, Any]] = []
 
     def get(path: str) -> httpx.Response:
-        time.sleep(0.35)  # legacy limiter: 20 req / 5 s
+        time.sleep(0.35)  # the API's rate limit: 20 requests / 5 s
         r = client.get(path)
         try:
             body = r.json()
@@ -81,11 +81,11 @@ def main(base: str) -> None:
     get("/v1/vods/2279668961/comments")
     get("/v1/vods/2279668961/comments?cursor=not-base64")
 
-    (HERE / "golden.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
+    (HERE / "golden.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8", newline="\n")
     print(f"wrote {len(out)} entries")
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        sys.exit("usage: capture_golden.py <legacy API base URL>")
+        sys.exit("usage: capture_golden.py <archive-api base URL>")
     main(sys.argv[1])
