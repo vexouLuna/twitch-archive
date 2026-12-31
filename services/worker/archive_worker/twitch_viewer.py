@@ -22,13 +22,14 @@ from typing import Any
 import httpx
 from archive_common import audit, http
 from archive_common.config import Settings
-from archive_common.db import execute, get_sessionmaker
+from archive_common.db import execute
 from archive_common.models import AppState
 from archive_common.twitch.gql import ViewerAuth
 from sqlalchemy import delete
-from sqlalchemy.dialects.postgresql import insert
 from vex_platform.actor import Actor
 from vex_platform.audit import AuditEntry
+
+from . import app_state
 
 log = logging.getLogger(__name__)
 
@@ -49,14 +50,11 @@ class ViewerTokenError(RuntimeError):
 
 
 async def load_token() -> dict[str, Any] | None:
-    async with get_sessionmaker()() as s:
-        row = await s.get(AppState, STATE_KEY)
-        return row.value if row else None
+    return await app_state.get(STATE_KEY)
 
 
 async def save_token(value: dict[str, Any]) -> None:
-    stmt = insert(AppState).values(key=STATE_KEY, value=value)
-    await execute(stmt.on_conflict_do_update(index_elements=[AppState.key], set_={"value": value}))
+    await app_state.put(STATE_KEY, value)
 
 
 async def clear_token() -> None:

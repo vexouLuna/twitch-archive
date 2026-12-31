@@ -1,21 +1,15 @@
 """The censor song library: the routes (dev DB + ffmpeg), and a range whose song is gone failing its step."""
 
 import json
-import shutil
 import subprocess
-import sys
 
 import pytest
 from archive_worker import planning, songs
 from archive_worker.context import StepRefused
 from archive_worker.steps import media
 
+from .helpers import NEEDS_FFMPEG
 from .test_api_v2 import KEY, VOD, admin, vod  # noqa: F401 - fixtures
-
-NEEDS_FFMPEG = pytest.mark.skipif(
-    not shutil.which("ffmpeg") or sys.platform == "win32",
-    reason="ffmpeg, and asyncio subprocesses (not on Windows' selector loop)",
-)
 
 
 def test_song_ids():

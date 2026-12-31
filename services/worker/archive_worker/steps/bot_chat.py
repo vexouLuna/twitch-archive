@@ -24,7 +24,7 @@ from sqlalchemy.dialects.postgresql import insert
 from .. import job_rows
 from ..context import JobContext, StepError
 from ..events import iso_utc
-from ..vods import notify_rows_moved, resequence_bot_logs, splice_reason
+from ..vods import notify_rows_moved, resequence_bot_logs, splice_of
 from .metadata import DEFAULT_COLOR, vod_duration
 
 REDEMPTION_MATCH_S = 10  # a redeem's message and its redemption notice, this close together
@@ -335,14 +335,15 @@ async def bot_chat_backfill(ctx: JobContext) -> None:
         stmt = stmt.where(Vod.bot_chat.is_(None))
     async with get_sessionmaker()() as s:
         vods = list((await s.execute(stmt)).scalars())
+    active = await job_rows.active_by_vod([v.id for v in vods])
     queued = 0
     for i, vod in enumerate(vods):
         ctx.progress(100 * i / len(vods), 100, "percent", f"bot chat backfill: {vod.id} ({i + 1}/{len(vods)})")
-        reason = await splice_reason(vod.id)
+        reason = splice_of(vod.id, vod.merged_into, vod.synthetic)
         if reason:
             ctx.log.info("skipping %s: %s", vod.id, reason)
             continue
-        if await job_rows.find_active("bot_chat", vod_id=vod.id):
+        if any(job.kind == "bot_chat" for job in active.get(vod.id, [])):
             ctx.log.info("skipping %s: a bot_chat job is already queued or running", vod.id)
             continue
         job_id = await ctx.enqueue("bot_chat", vod.id, {"backfill": True})

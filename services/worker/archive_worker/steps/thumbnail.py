@@ -98,7 +98,6 @@ async def thumbnail(ctx: JobContext) -> None:
         return
     if again:
         reason = None if s.youtube_upload else "youtube_upload is off"
-        reason = "dry run" if s.dry_run else reason
     else:
         reason = _publishing_disabled(ctx)
     if reason and not s.dry_run:

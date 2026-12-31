@@ -14,7 +14,7 @@ from archive_common.twitch.gql import GQL_URL, Gql, ViewerAuth
 from archive_worker import twitch_viewer
 from archive_worker.admin import create_admin_app
 from pydantic import SecretStr
-from sqlalchemy import delete, func, select
+from sqlalchemy import select
 
 # Not real tokens: stand-ins the mocked Twitch hands out and accepts.
 DEVICE_TOKEN = "device-access-stand-in"
@@ -86,18 +86,13 @@ async def test_a_failing_viewer_lookup_never_stops_a_recording(settings):
 
 
 @pytest.fixture
-async def clean(db):
-    async with get_sessionmaker()() as s:
-        before = (await s.execute(select(func.max(AUDIT_LOG.c.id)))).scalar() or 0
+async def clean(audit_mark):
     saved = await twitch_viewer.load_token()
     await twitch_viewer.clear_token()
     yield
     await twitch_viewer.clear_token()
     if saved is not None:
         await twitch_viewer.save_token(saved)
-    async with get_sessionmaker()() as s:
-        await s.execute(delete(AUDIT_LOG).where(AUDIT_LOG.c.id > before, AUDIT_LOG.c.target == "twitch-viewer"))
-        await s.commit()
 
 
 async def _audit() -> list[dict[str, Any]]:

@@ -13,7 +13,7 @@ from archive_worker.admin import create_admin_app
 from archive_worker.admin_auth import CSRF_HEADER, SESSION_COOKIE
 from archive_worker.job_rows import RUNS, subject_of
 from pydantic import SecretStr
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, select, text
 
 VOD = "test-api-v2-vod"
 KEY = {"Authorization": "Bearer k"}
@@ -45,7 +45,7 @@ async def vod(db):
 
 
 @pytest.fixture
-async def admin(vod, deps, make_service, monkeypatch):
+async def admin(vod, deps, make_service, monkeypatch, audit_mark):
     """An admin app whose runtime knows kind "test" (steps a, b) and "refetch" (a TWITCH_STEPS step);
     nothing runs them."""
     monkeypatch.setitem(jobs.KINDS, "test", ["a", "b"])
@@ -53,14 +53,11 @@ async def admin(vod, deps, make_service, monkeypatch):
     for name in "ab":
         monkeypatch.setitem(jobs.STEPS, name, lambda ctx: None)  # type: ignore[attr-defined]
     deps.settings.admin_api_key = SecretStr("k")
-    async with get_sessionmaker()() as s:
-        mark = (await s.execute(select(func.max(AUDIT_LOG.c.id)))).scalar() or 0
     app = create_admin_app(deps, await make_service(start=False))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://admin") as c:
         c.app = app  # type: ignore[attr-defined]
         yield c
-    async with get_sessionmaker()() as s:  # what the settings, storage and VOD routes audited
-        await s.execute(delete(AUDIT_LOG).where(AUDIT_LOG.c.id > mark))
+    async with get_sessionmaker()() as s:
         await s.execute(delete(RuntimeSetting).where(RuntimeSetting.key == "keep_hls"))
         await s.commit()
 

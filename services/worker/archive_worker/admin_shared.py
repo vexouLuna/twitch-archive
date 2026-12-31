@@ -29,14 +29,11 @@ from .admin_auth import (
 from .context import Deps
 from .events import iso_utc
 from .job_rows import ALL_JOBS
-from .runtime_settings import RuntimeSettings
-from .storage import Storage
 
 if TYPE_CHECKING:
     from archive_common.config import Settings
     from archive_common.twitch.helix import Helix
 
-    from .context import Deps
     from .jobs import JobService
 
 log = logging.getLogger("archive_worker.admin")  # one logger for the whole admin API, as before
@@ -196,8 +193,6 @@ class AdminContext:
     deps: Deps
     settings: Settings
     service: JobService
-    runtime: RuntimeSettings
-    storage: Storage
     helix: Helix
     auth: list[Any]
     started_at: dt.datetime

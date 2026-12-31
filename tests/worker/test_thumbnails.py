@@ -1,9 +1,7 @@
 """YouTube thumbnails: the template's checks, the drawing (ffmpeg), the thumbnail step and the routes (dev DB)."""
 
 import datetime as dt
-import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -15,12 +13,9 @@ from archive_worker.steps import thumbnail as step
 from archive_worker.thumbnails import TemplateError
 from sqlalchemy import delete
 
+from .helpers import NEEDS_FFMPEG
 from .test_api_v2 import KEY, VOD, admin, vod  # noqa: F401 - fixtures
 
-NEEDS_FFMPEG = pytest.mark.skipif(
-    not shutil.which("ffmpeg") or sys.platform == "win32",
-    reason="ffmpeg, and asyncio subprocesses (not on Windows' selector loop)",
-)
 LINE = {"text": "PART {part}/{total}", "x": 0.1, "y": 0.1, "size": 0.1, "color": "#FFFFFF", "box": None}
 
 

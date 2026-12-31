@@ -6,13 +6,11 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any
 
-from archive_common import audit
 from archive_common import site_options as site_options_common
 from archive_common import site_tags as site_tags_common
 from archive_common.db import get_sessionmaker
 from fastapi import Body, FastAPI, Request
-from vex_platform.api import ApiError, request_id
-from vex_platform.audit import AuditEntry
+from vex_platform.api import ApiError
 
 from . import (
     site_options,
@@ -20,7 +18,8 @@ from . import (
     svg_clean,
 )
 from .admin_shared import AdminContext, AdminError
-from .api_v2_routes import _camel, _changed_by, _snake_key, _wire
+from .api_v2 import audit_change, changed_by
+from .api_v2_routes import _camel, _snake_key, _wire
 
 V2_TAG_KEYS = {_snake_key(f) for f in site_tags_common.FIELDS} | {"shape"}  # shape: read back, ignored
 V2_CARD_KEYS = {"id", "type", "tag", "count"}  # a card in the cards shape; /admin's old ``kind`` shape is refused
@@ -42,7 +41,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
 
     # ── Runtime settings ──────────────────────────────────────────────────
 
-    def changed_by(request: Request) -> str:
+    def v1_changed_by(request: Request) -> str:
         return getattr(request.state, "actor_login", None) or request.state.actor  # type: ignore[no-any-return]
 
     # ── Site tags (how vods.vexoul.net shows each VOD tag; archive-api serves them) ──
@@ -75,7 +74,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         except site_tags.SiteTagError as exc:
             raise AdminError(400, exc.msg, extra={"tag": exc.tag, "field": exc.field}) from None
         request.state.audit_target = "site:tags"
-        request.state.audit_detail, view = await site_tags_change(site_tags.save(tags, changed_by(request)))
+        request.state.audit_detail, view = await site_tags_change(site_tags.save(tags, v1_changed_by(request)))
         return view
 
     @app.put("/admin/site/tags/{tag}/shape", dependencies=auth)
@@ -115,7 +114,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     async def put_site_options(request: Request, body: Any = Body(...)) -> dict[str, Any]:
         """Any of the options; the others keep their value. All or nothing."""
         try:
-            before, after, view = await site_options.save(body, changed_by(request))
+            before, after, view = await site_options.save(body, v1_changed_by(request))
         except site_options.SiteOptionError as exc:
             raise AdminError(400, exc.msg) from None
         request.state.audit_target = "site:options"
@@ -152,12 +151,11 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             before, after, view = await pending
         except site_tags.SiteTagError as exc:
             raise tag_refusal(exc) from None
-        actor = request.state.actor
-        await audit.write(AuditEntry(action, actor, target, before=before, after=after, request_id=request_id(request)))
+        await audit_change(request, action, target, before=before, after=after)
         return _wire(view)  # type: ignore[no-any-return]  # _wire of a dict is a dict
 
     def v2_changed_by(request: Request) -> str:
-        return _changed_by(request.state.actor)
+        return changed_by(request.state.actor)
 
     @v2.get("/site/tags", tags=["site"])
     async def v2_get_site_tags() -> dict[str, Any]:
@@ -222,15 +220,6 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             before, after, view = await site_options.save(_camel(body), v2_changed_by(request))
         except site_options.SiteOptionError as exc:
             raise ApiError(422, "invalid_site_options", v2_text(exc.msg)) from None
-        await audit.write(
-            AuditEntry(
-                "site.options.update",
-                request.state.actor,
-                "site:options",
-                before=before,
-                after=after,
-                request_id=request_id(request),
-            )
-        )
+        await audit_change(request, "site.options.update", "site:options", before=before, after=after)
         view.pop("homeCards", None)
         return _wire(view)  # type: ignore[no-any-return]  # _wire of a dict is a dict

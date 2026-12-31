@@ -27,7 +27,9 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse
-from vex_platform.api import ApiError, RequestIdMiddleware, install_error_handlers
+from vex_platform.actor import Actor
+from vex_platform.api import ApiError, RequestIdMiddleware, install_error_handlers, request_id
+from vex_platform.audit import AuditEntry
 from vex_platform.audit.router import AuditRefusalsMiddleware, audit_router
 from vex_platform.jobs.router import jobs_router
 from vex_platform.jobs.runtime import JobRuntime
@@ -39,6 +41,16 @@ PREFIX = "/api/v2"
 
 Auth = Callable[[Request], Awaitable[None]]
 VodExists = Callable[[str], Awaitable[Any]]
+
+
+def changed_by(actor: Actor) -> str:
+    """Who a row says changed it (``settings.updated_by``, ``chat_reports.handled_by``): the login, else the caller."""
+    return actor.login or audit.legacy_actor(actor.kind, actor.id)
+
+
+async def audit_change(request: Request, action: str, target: str | None, **fields: Any) -> None:
+    """Audit a change the request made, once it is made (``before``, ``after`` and ``detail`` in ``fields``)."""
+    await audit.write(AuditEntry(action, request.state.actor, target, request_id=request_id(request), **fields))
 
 
 class GuardedRuntime:

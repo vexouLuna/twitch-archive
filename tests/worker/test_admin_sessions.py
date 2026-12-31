@@ -9,15 +9,8 @@ from archive_worker.admin_auth import AdminAuth, DbSessionStore, token_hash
 from pydantic import SecretStr
 from sqlalchemy import delete, select
 
+from .helpers import Clock
 from .test_admin_signin import ALICE, FakeAuth, sign_in
-
-
-class Clock:
-    def __init__(self, now: float = 1_000_000.0) -> None:
-        self.now = now
-
-    def __call__(self) -> float:
-        return self.now
 
 
 async def rows() -> list[AdminSession]:
@@ -62,9 +55,7 @@ async def test_audit_names_the_twitch_login(db, deps):
     deps.settings.admin_twitch_ids = ["100"]
 
     def client(cookies: httpx.Cookies | None = None) -> httpx.AsyncClient:
-        app = create_admin_app(
-            deps, jobs.JobService(deps, jobs.create_runtime(deps)), signin=fake, sessions=DbSessionStore()
-        )
+        app = create_admin_app(deps, jobs.JobService.create(deps), signin=fake, sessions=DbSessionStore())
         transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 1234))
         return httpx.AsyncClient(transport=transport, base_url="https://admin", cookies=cookies)
 
@@ -86,9 +77,7 @@ async def test_a_code_sign_in_is_audited_without_the_code(db, deps):
     fake = FakeAuth()
     deps.settings.admin_api_key = SecretStr("k")
     deps.settings.admin_twitch_ids = ["100"]
-    app = create_admin_app(
-        deps, jobs.JobService(deps, jobs.create_runtime(deps)), signin=fake, sessions=DbSessionStore()
-    )
+    app = create_admin_app(deps, jobs.JobService.create(deps), signin=fake, sessions=DbSessionStore())
     transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 1234))
     async with httpx.AsyncClient(transport=transport, base_url="https://admin") as c:
         code = fake.approve(ALICE)

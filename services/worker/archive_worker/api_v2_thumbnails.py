@@ -18,17 +18,16 @@ import shutil
 from pathlib import Path
 from typing import Any, Literal
 
-from archive_common import audit
 from archive_common.config import Settings
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 from pydantic import Field
-from vex_platform.api import ApiError, ApiModel, request_id
-from vex_platform.audit import AuditEntry
+from vex_platform.api import ApiError, ApiModel
 
 from . import ffmpeg, planning, thumbnails
 from .admin_shared import AdminContext
-from .api_v2_routes import Auth, JobQueued, _actor, _admin_refusals, _audit, _vod
+from .api_v2 import audit_change
+from .api_v2_routes import Auth, JobQueued, _admin_refusals, _audit, _vod
 
 # What a preview fills the fields with, where the VOD (if one is given) has nothing better.
 SAMPLE = {"part": 2, "total": 3, "games": "Elden Ring · Celeste", "label": "VOD", "title": "Stream title"}
@@ -90,16 +89,7 @@ def thumbnails_router(ctx: AdminContext, auth: Auth) -> APIRouter:
         template = _checked(body.template)
         before = await thumbnails.load()
         await thumbnails.save(template)
-        await audit.write(
-            AuditEntry(
-                "thumbnail.template",
-                _actor(request),
-                "setting:thumbnail_template",
-                before=before,
-                after=template,
-                request_id=request_id(request),
-            )
-        )
+        await audit_change(request, "thumbnail.template", "setting:thumbnail_template", before=before, after=template)
         return TemplateState(template=Template(**template), saved=True, fields=list(thumbnails.FIELDS))
 
     @router.post("/thumbnail/preview", response_class=Response)

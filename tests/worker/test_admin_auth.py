@@ -22,13 +22,7 @@ from archive_worker.admin_auth import (
 from pydantic import SecretStr
 from starlette.requests import Request
 
-
-class Clock:
-    def __init__(self, now: float = 1_000_000.0) -> None:
-        self.now = now
-
-    def __call__(self) -> float:
-        return self.now
+from .helpers import Clock
 
 
 def test_password_is_hashed_and_checked():
@@ -114,7 +108,7 @@ async def test_password_is_off_through_a_proxy_that_is_not_trusted(deps):
     # default password networks: without ARCHIVE_ADMIN_TRUSTED_PROXIES every internet client looked local.
     deps.settings.admin_api_key = SecretStr("k")
     deps.settings.admin_password = SecretStr("correct horse")
-    app = create_admin_app(deps, jobs.JobService(deps, jobs.create_runtime(deps)))
+    app = create_admin_app(deps, jobs.JobService.create(deps))
     gateway = "172.17.0.1"  # conventions:allow-infra
 
     def client(headers: dict[str, str]) -> httpx.AsyncClient:
@@ -132,7 +126,7 @@ async def test_password_is_off_through_a_proxy_that_is_not_trusted(deps):
         assert (await c.post("/admin/session", json={"password": "correct horse"})).status_code == 200
 
     deps.settings.admin_trusted_proxies = [gateway]
-    app = create_admin_app(deps, jobs.JobService(deps, jobs.create_runtime(deps)))
+    app = create_admin_app(deps, jobs.JobService.create(deps))
     async with client({"X-Forwarded-For": "203.0.113.9"}) as c:  # listed: the real client is judged
         r = await c.post("/admin/session", json={"password": "correct horse"})
         assert r.status_code == 403 and "local network" in r.json()["msg"]
@@ -159,7 +153,7 @@ def test_plain_http_believes_x_forwarded_proto_only_from_proxies():
 def admin(deps):
     deps.settings.admin_api_key = SecretStr("k")
     deps.settings.admin_password = SecretStr("correct horse")
-    app = create_admin_app(deps, jobs.JobService(deps, jobs.create_runtime(deps)))
+    app = create_admin_app(deps, jobs.JobService.create(deps))
 
     def client(peer: str = "192.168.1.10") -> httpx.AsyncClient:  # conventions:allow-infra
         # https: the session cookie is Secure, so the client only sends it back over https.
@@ -213,7 +207,7 @@ async def test_password_login_over_plain_http_sets_a_cookie_the_browser_keeps(de
     deps.settings.admin_api_key = SecretStr("k")
     deps.settings.admin_password = SecretStr("correct horse")
     deps.settings.admin_trusted_proxies = ["192.168.1.2"]  # conventions:allow-infra
-    app = create_admin_app(deps, jobs.JobService(deps, jobs.create_runtime(deps)))
+    app = create_admin_app(deps, jobs.JobService.create(deps))
 
     async def login(base_url: str, peer: str, headers: dict[str, str]) -> tuple[str, str]:
         transport = httpx.ASGITransport(app=app, client=(peer, 1234))
@@ -285,7 +279,7 @@ async def test_concurrent_wrong_guesses_cannot_outrun_the_rate_limit(admin):
 
 async def test_password_login_off_without_a_password(deps):
     deps.settings.admin_api_key = SecretStr("k")
-    app = create_admin_app(deps, jobs.JobService(deps, jobs.create_runtime(deps)))
+    app = create_admin_app(deps, jobs.JobService.create(deps))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://admin") as c:
         assert (await c.get("/admin/session")).json()["passwordLogin"] is False
         assert (await c.post("/admin/session", json={"password": ""})).status_code == 404
@@ -347,7 +341,7 @@ async def test_youtube_callback_refuses_a_state_it_never_issued(deps, monkeypatc
         return {}
 
     monkeypatch.setattr(youtube, "exchange_code", exchange)
-    app = create_admin_app(deps, jobs.JobService(deps, jobs.create_runtime(deps)))
+    app = create_admin_app(deps, jobs.JobService.create(deps))
     ts = str(int(time.time()))
     forged = f"{ts}.{hmac.new(b'', ts.encode(), hashlib.sha256).hexdigest()[:32]}"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://admin") as c:

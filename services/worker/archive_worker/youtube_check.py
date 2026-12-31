@@ -23,12 +23,11 @@ from typing import Any
 
 from archive_common.config import Settings
 from archive_common.db import get_sessionmaker
-from archive_common.models import AppState, Vod
+from archive_common.models import Vod
 from archive_common.timeutil import format_hhmmss, hhmmss_to_seconds
 from sqlalchemy import func, select
-from sqlalchemy.dialects.postgresql import insert
 
-from . import planning
+from . import app_state, planning
 from .events import iso_utc
 from .timeline import upload_gaps
 
@@ -214,17 +213,12 @@ async def check(videos: Videos, settings: Settings, now: dt.datetime | None = No
         "onYoutube": round(sum(r["share"] * r["seconds"] for r in reports)),
         "problems": problems,
     }
-    async with get_sessionmaker()() as s:
-        stmt = insert(AppState).values(key=STATE_KEY, value=result)
-        await s.execute(stmt.on_conflict_do_update(index_elements=[AppState.key], set_={"value": stmt.excluded.value}))
-        await s.commit()
+    await app_state.put(STATE_KEY, result)
     return result
 
 
 async def last() -> dict[str, Any] | None:
-    async with get_sessionmaker()() as s:
-        row = await s.get(AppState, STATE_KEY)
-    return row.value if row and row.value else None
+    return await app_state.get(STATE_KEY) or None
 
 
 class Checker:
