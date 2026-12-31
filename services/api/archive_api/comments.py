@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from archive_common.models import BotLog, Log, Vod
-from archive_common.serialize import BOT_LOGS, LOGS, Resource, flat_segments, js_iso, played_by_shown
+from archive_common.serialize import BOT_LOGS, LOGS, Resource, flat_segments, js_iso, reachable
 from sqlalchemy import Column, Row, Table, func, select
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -166,7 +166,7 @@ class Comments:
                 # Only pages of existing vods are cached, so a hit skips the vod lookup.
                 async with engine.connect() as conn:
                     vod = await self._vod(conn, vod_id)
-                    if vod is None or (vod.hidden and not await self._played(conn, vod_id)):
+                    if vod is None or not vod.reachable:
                         raise LegacyError(404, HIDDEN)
                     if vod.merged_into is not None:
                         return EMPTY
@@ -188,12 +188,12 @@ class Comments:
             src = SOURCES.get(cursor_json.get("src"), REPLAY)  # type: ignore[arg-type]
             async with engine.connect() as conn:
                 vod = await self._vod(conn, vod_id)
-                if vod is None or (vod.hidden and not await self._played(conn, vod_id)):
+                if vod is None or not vod.reachable:
                     raise LegacyError(404, HIDDEN)
                 result = await self._cursor_search(conn, src, vod_id, cursor_json)
-                if result is None and vod is not None and vod.merged_into is not None:
+                if result is None and vod.merged_into is not None:
                     return EMPTY
-                if result is None and vod is not None and vod.synthetic is not None:
+                if result is None and vod.synthetic is not None:
                     return await self._synthetic(conn, vod_id)
             return EMPTY if result is None else result  # past the last page: nothing more
 
@@ -223,15 +223,9 @@ class Comments:
         return counts
 
     async def _vod(self, conn: AsyncConnection, vod_id: str) -> Row | None:  # type: ignore[type-arg]
-        return (
-            await conn.execute(
-                select(_vt.c.createdAt, _vt.c.merged_into, _vt.c.hidden, _vt.c.synthetic).where(_vt.c.id == vod_id)
-            )
-        ).first()
-
-    async def _played(self, conn: AsyncConnection, vod_id: str) -> bool:
-        """A hidden VOD's chat still answers while a shown synthetic VOD plays it (ADR 0005)."""
-        return bool((await conn.execute(select(played_by_shown(vod_id)))).scalar())
+        """``reachable``: a hidden VOD's chat still answers while a shown synthetic VOD plays it (ADR 0005)."""
+        columns = (_vt.c.createdAt, _vt.c.merged_into, _vt.c.synthetic, reachable().label("reachable"))
+        return (await conn.execute(select(*columns).where(_vt.c.id == vod_id))).first()
 
     async def _synthetic(self, conn: AsyncConnection, vod_id: str) -> dict[str, Any]:
         """A synthetic VOD's (empty) page: where its chat is (the real VODs it plays, as its JSON lists them)."""

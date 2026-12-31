@@ -20,18 +20,6 @@ class FeathersPage(BaseModel):
     data: list[dict[str, Any]]
 
 
-class FeathersError(BaseModel):
-    name: str
-    message: str
-    code: int
-    className: str
-
-
-class LegacyError(BaseModel):
-    error: bool = True
-    msg: str
-
-
 class CommentsPage(BaseModel):
     """Up to 200 chat messages. An empty ``comments`` list means no chat there, not an error."""
 
