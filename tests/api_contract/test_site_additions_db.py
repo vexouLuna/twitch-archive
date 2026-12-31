@@ -24,10 +24,19 @@ async def _all_vods(client: httpx.AsyncClient, query: str = "") -> list[dict[str
             return vods
 
 
+async def _recordings(client: httpx.AsyncClient) -> list[dict[str, Any]]:
+    """What /v1/games-played counts: a stitched VOD's (hidden) sources in its place (ADR 0005)."""
+    listed = await _all_vods(client)
+    found = {v["id"]: v for v in listed if not v.get("synthetic")}
+    for source in {s["vodId"] for v in listed if v.get("synthetic") for s in v["synthetic"]["segments"]}:
+        found[source] = (await client.get(f"/vods/{source}")).json()
+    return list(found.values())
+
+
 async def test_games_played_matches_the_client_side_computation(client: httpx.AsyncClient) -> None:
     """The same list the site used to build by paging through /vods."""
     expected: dict[str, dict[str, Any]] = {}
-    for vod in sorted(await _all_vods(client), key=lambda v: v["createdAt"]):
+    for vod in sorted(await _recordings(client), key=lambda v: v["createdAt"]):
         for ch in vod["chapters"] or []:
             if ch.get("kind") == "gap":  # a merge's gap: no game
                 continue
@@ -99,7 +108,8 @@ async def test_game_id_filter_is_exact(client: httpx.AsyncClient) -> None:
     resp = await client.get(f"/vods?chapters[gameId]={game['gameId']}&$limit=50")
     assert resp.status_code == 200
     body = resp.json()
-    assert body["total"] == game["vods"]
+    vods = await _all_vods(client)
+    assert body["total"] == sum(any(c.get("gameId") == game["gameId"] for c in v["chapters"]) for v in vods) > 0
     assert all(any(c.get("gameId") == game["gameId"] for c in v["chapters"]) for v in body["data"])
 
 
@@ -109,7 +119,7 @@ async def test_name_eq_filter_is_exact_and_case_sensitive(client: httpx.AsyncCli
     name = quote(game["name"])
     exact = (await client.get(f"/vods?chapters[name][$eq]={name}&$limit=1")).json()["total"]
     substring = (await client.get(f"/vods?chapters[name]={name}&$limit=1")).json()["total"]
-    assert exact == game["vods"]
+    assert exact == sum(any(c.get("name") == game["name"] for c in v["chapters"]) for v in await _all_vods(client)) > 0
     assert substring >= exact
     assert (await client.get(f"/vods?chapters[name][$eq]={quote(game['name'].swapcase())}&$limit=1")).json()[
         "total"
@@ -121,8 +131,8 @@ async def test_uncategorised_filter(client: httpx.AsyncClient) -> None:
     resp = await client.get("/vods?chapters[gameId]=null&$limit=50")
     assert resp.status_code == 200
     body = resp.json()
-    none = next((g for g in (await client.get("/v1/games-played")).json() if g["name"] == "No category"), None)
-    assert body["total"] == (none["vods"] if none else 0)
+    vods = await _all_vods(client)
+    assert body["total"] == sum(any(c.get("gameId") is None for c in v["chapters"]) for v in vods)
     assert all(any(c.get("gameId") is None for c in v["chapters"]) for v in body["data"])
 
 
